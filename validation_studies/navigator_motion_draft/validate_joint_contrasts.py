@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 from src.reconstruction.JointReconstructor import JointReconstructor
 from src.reconstruction.MultiContrastJointReconstructor import JointContrastJacobian, MultiContrastJointReconstructor, PreparedContrast
 from src.reconstruction.MotionPerturbationSimulator import MotionPerturbationSimulator
-from src.reconstruction.joint_reconstructor_utils.motion_preconditioners import PseudoGaussSeidelMotionPreconditioner
+from src.reconstruction.utils.motion_preconditioners import PseudoGaussSeidelMotionPreconditioner
 from src.runtime.runtime_config import load_config
 
 spec = importlib.util.spec_from_file_location('coil_fixture', Path(__file__).with_name('validate_coil_batching.py'))

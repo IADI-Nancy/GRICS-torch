@@ -8,7 +8,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from src.reconstruction.MotionOperator import MotionOperator
 from src.reconstruction.MotionPerturbationSimulator import MotionPerturbationSimulator
-from src.reconstruction.joint_reconstructor_utils.motion_preconditioners import PseudoGaussSeidelMotionPreconditioner
+from src.reconstruction.utils.motion_preconditioners import PseudoGaussSeidelMotionPreconditioner
 
 
 class CheckedPreconditioner(PseudoGaussSeidelMotionPreconditioner):

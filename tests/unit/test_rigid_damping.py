@@ -8,7 +8,7 @@ from conftest import smooth_phantom
 from src.reconstruction.JointReconstructor import JointReconstructor
 from src.reconstruction.MotionOperator import MotionOperator
 from src.reconstruction.MotionPerturbationSimulator import MotionPerturbationSimulator
-from src.reconstruction.joint_reconstructor_utils.operators import DiagonallyScaledOperator, RealNormalOperator, rigid_normal_diagonal
+from src.reconstruction.utils.operators import DiagonallyScaledOperator, RealNormalOperator, rigid_normal_diagonal
 
 N, NM, NC = 48, 4, 3
 

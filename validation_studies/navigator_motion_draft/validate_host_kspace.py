@@ -11,8 +11,8 @@ sys.path.insert(0, str(ROOT))
 from src.reconstruction.EncodingOperator import EncodingOperator
 from src.reconstruction.MotionPerturbationSimulator import MotionPerturbationSimulator
 from src.reconstruction.JointReconstructor import JointReconstructor
-from src.reconstruction.coil_batching import CoilBatchPlanner
-from src.reconstruction.joint_reconstructor_utils.operators import RealNormalOperator
+from src.reconstruction.utils.coil_batching import CoilBatchPlanner
+from src.reconstruction.utils.operators import RealNormalOperator
 from src.runtime.runtime_config import load_config
 
 spec = importlib.util.spec_from_file_location('coil_cases', ROOT / 'validation_studies/navigator_motion_draft/validate_coil_batching.py')

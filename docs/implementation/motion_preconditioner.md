@@ -1,6 +1,6 @@
 # PseudoGaussSeidelMotionPreconditioner implementation details
 
-Source: [PseudoGaussSeidelMotionPreconditioner](../../src/reconstruction/joint_reconstructor_utils/motion_preconditioners.py).
+Source: [PseudoGaussSeidelMotionPreconditioner](../../src/reconstruction/utils/motion_preconditioners.py).
 
 This preconditioner is an AI-assisted translation of the GRICS++ implementation by Freddy Odille.
 

@@ -4,7 +4,7 @@ import torch
 from conftest import smooth_phantom
 from src.reconstruction.MotionOperator import MotionOperator
 from src.reconstruction.MotionPerturbationSimulator import MotionPerturbationSimulator
-from src.reconstruction.joint_reconstructor_utils.operators import RealNormalOperator
+from src.reconstruction.utils.operators import RealNormalOperator
 
 
 def test_real_normal_operator_is_the_real_part(device):

@@ -15,7 +15,7 @@ from src.reconstruction.EncodingOperator import EncodingOperator
 from src.reconstruction.MotionPerturbationSimulator import MotionPerturbationSimulator
 from src.reconstruction.MotionOperator import MotionOperator
 from src.reconstruction.ConjugateGadientSolver import ConjugateGradientSolver
-from src.reconstruction.joint_reconstructor_utils import operators as opmod
+from src.reconstruction.utils import operators as opmod
 
 acc = collections.defaultdict(lambda: [0.0, 0])
 def timed(name):

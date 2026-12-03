@@ -2,7 +2,7 @@ import torch
 
 from src.preprocessing.utils.spline import spline_fft_solver
 from src.utils.fftnc import ifftnc
-from src.reconstruction.coil_batching import CoilBatchPlanner
+from src.reconstruction.utils.coil_batching import CoilBatchPlanner
 
 
 class CalibrationImageCalculator:

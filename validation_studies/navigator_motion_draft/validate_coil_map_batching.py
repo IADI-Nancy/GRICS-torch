@@ -8,12 +8,12 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from src.reconstruction.coil_batching import CoilBatchPlanner
+from src.reconstruction.utils.coil_batching import CoilBatchPlanner
 from src.reconstruction.EncodingOperator import EncodingOperator
 from src.reconstruction.MotionPerturbationSimulator import MotionPerturbationSimulator
 from src.reconstruction.MotionOperator import MotionOperator
 from src.reconstruction.ConjugateGadientSolver import ConjugateGradientSolver
-from src.reconstruction.joint_reconstructor_utils.calibration_prior import CalibrationPriorEncodingOperator
+from src.reconstruction.utils.calibration_prior import CalibrationPriorEncodingOperator
 
 spec = importlib.util.spec_from_file_location('coil_inputs', ROOT / 'validation_studies/navigator_motion_draft/validate_coil_batching.py')
 fixtures = importlib.util.module_from_spec(spec)

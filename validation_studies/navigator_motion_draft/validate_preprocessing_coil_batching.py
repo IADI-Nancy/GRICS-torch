@@ -10,7 +10,7 @@ from src.preprocessing.CoilSensitivityCalculator import CoilSensitivityCalculato
 from src.preprocessing.CalibrationImageCalculator import CalibrationImageCalculator
 from src.preprocessing.DataPreparer import DataPreparer
 from src.preprocessing.InputDataLoader import InputDataLoader
-from src.reconstruction.coil_batching import CoilBatchPlanner
+from src.reconstruction.utils.coil_batching import CoilBatchPlanner
 from src.preprocessing.utils.spline import spline_fft_solver
 from src.utils.fftnc import ifftnc
 

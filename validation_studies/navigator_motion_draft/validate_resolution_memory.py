@@ -10,8 +10,8 @@ import torch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from src.reconstruction.JointReconstructor import JointReconstructor
-from src.reconstruction.joint_reconstructor_utils.resampling.downsample import downsample_data
-from src.reconstruction.joint_reconstructor_utils.resampling.resize import resize_img_xy
+from src.reconstruction.utils.resampling.downsample import downsample_data
+from src.reconstruction.utils.resampling.resize import resize_img_xy
 
 
 def validate_maps(device):
@@ -24,7 +24,7 @@ def validate_maps(device):
         signal = torch.ones(1, 1, device=device)
         params = SimpleNamespace(Nex=1, motion_binning_mode='uniform')
         before = maps.clone()
-        with patch('src.reconstruction.joint_reconstructor_utils.resampling.downsample.resize_img_xy', side_effect=AssertionError('Native-grid maps must not be interpolated')):
+        with patch('src.reconstruction.utils.resampling.downsample.resize_img_xy', side_effect=AssertionError('Native-grid maps must not be interpolated')):
             result = downsample_data(full, 1., 1, signal, params, device)
         assert result['SensitivityMaps'] is maps
         torch.testing.assert_close(result['KspaceData'], kspace.reshape(3, 1, -1))

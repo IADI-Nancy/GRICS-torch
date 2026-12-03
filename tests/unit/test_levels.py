@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import torch
 
-from src.reconstruction.joint_reconstructor_utils.resampling.upsample import upsample_data
-from src.reconstruction.joint_reconstructor_utils.initialization import apply_external_initializer
+from src.reconstruction.utils.resampling.upsample import upsample_data
+from src.reconstruction.utils.initialization import apply_external_initializer
 
 
 def _level(n, device, image=None, motion=None):

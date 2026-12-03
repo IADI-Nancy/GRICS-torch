@@ -78,7 +78,7 @@ The scale is determined before adding the prior term to the right-hand side: pri
 
 ### Calibration-weighted prior
 
-With `use_calibration_weighted_image=true`, the prior is instead multiplicative: `calibration_image_prior` defines $C$, and [`CalibrationPriorEncodingOperator`](../../src/reconstruction/joint_reconstructor_utils/calibration_prior.py) replaces $E$ by $EC$:
+With `use_calibration_weighted_image=true`, the prior is instead multiplicative: `calibration_image_prior` defines $C$, and [`CalibrationPriorEncodingOperator`](../../src/reconstruction/utils/calibration_prior.py) replaces $E$ by $EC$:
 
 $$
 \rho=Cp,\qquad \min_p\;\|ECp-k\|_2^2+\lambda_{\mathrm{eff}}\|p\|_2^2.

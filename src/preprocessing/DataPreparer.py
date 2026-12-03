@@ -8,7 +8,7 @@ from typing import Dict, Optional, Sequence, Union
 from src.preprocessing.InputDataLoader import InputDataLoader
 from src.preprocessing.MotionSimulator import MotionSimulator
 from src.utils.fftnc import ifftnc
-from src.reconstruction.coil_batching import CoilBatchPlanner
+from src.reconstruction.utils.coil_batching import CoilBatchPlanner
 from src.preprocessing.MotionSamplingPreparer import MotionSamplingPreparer
 from src.preprocessing.CoilSensitivityCalculator import CoilSensitivityCalculator
 from src.preprocessing.CalibrationImageCalculator import CalibrationImageCalculator

@@ -15,7 +15,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from src.reconstruction.coil_batching import CoilBatchPlanner
+from src.reconstruction.utils.coil_batching import CoilBatchPlanner
 from src.reconstruction.EncodingOperator import EncodingOperator
 from src.reconstruction.MotionOperator import MotionOperator
 from src.reconstruction.MotionPerturbationSimulator import MotionPerturbationSimulator
