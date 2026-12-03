@@ -222,10 +222,14 @@ class JointReconstructionLogger:
 
     def _iteration_indices(self, count):
         for index in range(count):
-            self.announce_iteration(index, count)
-            self._iteration_started = time.perf_counter()
-            self._iteration_index = index
+            self.start_iteration(index, count)
             yield index
+
+    def start_iteration(self, index, count):
+        """Start a cycle managed by either a single-image or contrast coordinator."""
+        self.announce_iteration(index, count)
+        self._iteration_started = time.perf_counter()
+        self._iteration_index = index
 
     def record_residual(self, relative_residual):
         if not (self.plot_enabled or self.log_enabled):

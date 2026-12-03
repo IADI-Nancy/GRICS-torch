@@ -1,5 +1,8 @@
 """Choose FFT coil batches from live GPU memory without changing the data model."""
 
+import os
+from pathlib import Path
+
 import torch
 
 
@@ -10,7 +13,7 @@ class CoilBatchPlanner:
     coil intermediates and can place full k-space outputs on CPU; it does not
     offload source data or cap motion caches.
     Map precision conversion is limited to the requested coil slice.
-    CPU operators keep all coils in one batch.
+    CPU batches keep estimated FFT workspace within the last-level data cache.
     """
 
     workspace_factor = 8
@@ -26,6 +29,24 @@ class CoilBatchPlanner:
         self._batch_size = self.n_coils
         self._reported_size = None
         self._reported_map_conversion = False
+        self._cpu_budget = self._cpu_cache_budget() if self.device.type == 'cpu' else None
+
+    @staticmethod
+    def _cpu_cache_budget():
+        """Discover the largest data/unified cache for an allowed Linux CPU."""
+        try:
+            cpu = min(os.sched_getaffinity(0))
+            caches = Path(f'/sys/devices/system/cpu/cpu{cpu}/cache')
+            sizes = []
+            for entry in caches.glob('index*'):
+                if (entry / 'type').read_text().strip() not in ('Data', 'Unified'):
+                    continue
+                size = (entry / 'size').read_text().strip().upper()
+                factor = {'K': 2**10, 'M': 2**20, 'G': 2**30}.get(size[-1], 1)
+                sizes.append(int(size[:-1] if factor != 1 else size) * factor)
+            return max(sizes) if sizes else None
+        except (OSError, ValueError, AttributeError):
+            return None
 
     def coil_maps(self, start, stop, *, conjugate=False):
         """Convert only the active coil slice; never retain a full-bank copy."""
@@ -66,6 +87,14 @@ class CoilBatchPlanner:
 
     def batches(self, n_states=1):
         """Return coil ranges, reducing the cap as other GPU allocations grow."""
+        if self.device.type == 'cpu':
+            per_coil = self.n_voxels * self.element_size * n_states * self.workspace_factor
+            self._batch_size = min(self._batch_size, max(1, self._cpu_budget // per_coil) if self._cpu_budget else 1)
+            if self._reported_size != self._batch_size:
+                reason = f'{self._cpu_budget / 2**20:.1f} MiB last-level cache workspace budget' if self._cpu_budget else 'CPU cache size unavailable; explicitly using one coil per FFT batch'
+                print(f'[{self.label}] Automatic CPU FFT coil batch: {self._batch_size}/{self.n_coils}; {reason}.', flush=True)
+                self._reported_size = self._batch_size
+            return [(start, min(start + self._batch_size, self.n_coils)) for start in range(0, self.n_coils, self._batch_size)]
         budget = self._memory_budget()
         if budget is not None:
             per_coil = self.n_voxels * self.element_size * n_states * self.workspace_factor

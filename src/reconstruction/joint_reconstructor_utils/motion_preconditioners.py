@@ -94,8 +94,12 @@ class PseudoGaussSeidelMotionPreconditioner:
                                 + spatial_offsets, dtype=np.int64)
 
     @classmethod
-    def from_warped_gradients(cls, gradients, motion_signal: torch.Tensor,
-                              *, lambda_scaled: float, voxel_spacing: tuple[float, ...]):
+    def from_warped_gradients(cls, gradients, motion_signal: torch.Tensor, *, lambda_scaled: float, voxel_spacing: tuple[float, ...]):
+        local = cls.local_normal_from_warped_gradients(gradients, motion_signal)
+        return cls(local, lambda_scaled=lambda_scaled, voxel_spacing=voxel_spacing)
+
+    @staticmethod
+    def local_normal_from_warped_gradients(gradients, motion_signal):
         """Build the local RᴴR approximation on CPU from streamed state gradients."""
         gradients = iter(gradients)
         first = next(gradients, None)
@@ -132,11 +136,16 @@ class PseudoGaussSeidelMotionPreconditioner:
                             )
         if state + 1 != signal.shape[0]:
             raise ValueError('Fewer gradients than motion states.')
-        return cls(local, lambda_scaled=lambda_scaled, voxel_spacing=voxel_spacing)
+        return local
 
     @classmethod
     def from_motion_simulator(cls, jacobian, *, lambda_scaled, voxel_spacing, image_scale):
-        """Build factors using the same warped gradients as the motion Jacobian."""
+        local = cls.local_normal_from_motion_simulator(jacobian, image_scale=image_scale)
+        return cls(local, lambda_scaled=lambda_scaled, voxel_spacing=voxel_spacing)
+
+    @classmethod
+    def local_normal_from_motion_simulator(cls, jacobian, *, image_scale):
+        """Build local data blocks separately so contrasts can be summed before factoring."""
         _, nx, ny, nz = jacobian.SensitivityMaps.shape
         dimensions = 3 if nz > 1 else 2
         if (jacobian.motionOperator.motion_type != 'non-rigid'
@@ -149,6 +158,9 @@ class PseudoGaussSeidelMotionPreconditioner:
         def warped_gradients():
             image = (jacobian.image.flatten() * image_scale).to(jacobian.compute_dtype)
             for state in range(len(jacobian.SamplingIndices[0])):
+                if all(not indices[state].numel() for indices in jacobian.SamplingIndices):
+                    yield torch.zeros((dimensions, *spatial_shape), dtype=torch.complex64)
+                    continue
                 warped = jacobian.motionOperator.warp(image, state).reshape(spatial_shape)
                 gradient = (jacobian._gradient_3d(warped) if dimensions == 3
                             else jacobian._gradient_2d(warped))
@@ -156,10 +168,7 @@ class PseudoGaussSeidelMotionPreconditioner:
                 del warped, gradient
                 yield gradient_cpu
 
-        return cls.from_warped_gradients(
-            warped_gradients(), jacobian.motionOperator.motion_signal,
-            lambda_scaled=lambda_scaled, voxel_spacing=voxel_spacing,
-        )
+        return cls.local_normal_from_warped_gradients(warped_gradients(), jacobian.motionOperator.motion_signal)
 
     def _to_factor_layout(self, residual):
         if residual.numel() != self.count * self.nvoxels:

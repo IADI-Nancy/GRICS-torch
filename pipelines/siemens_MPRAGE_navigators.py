@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Reconstruct Siemens MPRAGE data using first-set single navigators and export one image."""
+"""Reconstruct Siemens MPRAGE data using first-set navigators and export one image."""
 from pathlib import Path
 import sys
 
@@ -14,10 +14,10 @@ RECONSTRUCTION_CONFIG = 'config/reconstruction/rigid_3d_mosar.toml'
 
 
 def run_pipeline(raw_data_file, *, output_root=OUTPUT_ROOT, device='gpu', reconstruction_config=RECONSTRUCTION_CONFIG,
-                 overrides=None, dicom_header_dir=None, dicom_series_number=1001, no_motion_correction=False):
+                 overrides=None, dicom_header_dir=None, dicom_file_index=None, no_motion_correction=False, coil_maps_file=None, without_navigators=False, input_cache=None):
     return run_navigator_pipeline(raw_data_file, acquisition_type='MPRAGE', output_root=output_root, device=device,
                                   reconstruction_config=reconstruction_config, overrides=overrides, dicom_header_dir=dicom_header_dir,
-                                  dicom_series_number=dicom_series_number, no_motion_correction=no_motion_correction)
+                                  dicom_file_index=dicom_file_index, no_motion_correction=no_motion_correction, coil_maps_file=coil_maps_file, without_navigators=without_navigators, input_cache=input_cache)
 
 
 def main(argv=None):

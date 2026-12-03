@@ -38,8 +38,14 @@ def inputs(nz, dtype, backend, model, device, *, shape=(8, 6), coils=5):
 
 def validate_policy():
     planner = CoilBatchPlanner(torch.zeros(5, 8, 6, 4), torch.complex64, 'policy test')
+    planner._cpu_budget = 1000 * planner.n_voxels * planner.element_size * planner.workspace_factor
     with patch('torch.cuda.mem_get_info', side_effect=AssertionError('CPU must not query CUDA')):
         assert planner.batches() == [(0, 5)]
+        planner._cpu_budget = 2 * planner.n_voxels * planner.element_size * planner.workspace_factor
+        assert planner.batches() == [(0, 2), (2, 4), (4, 5)]
+        planner._cpu_budget = None
+        assert planner.batches() == [(i, i + 1) for i in range(5)]
+    planner._batch_size = planner.n_coils
     planner.device = torch.device('cuda:0')
     with patch('torch.cuda.mem_get_info', return_value=(8 * 2**30, 40 * 2**30)), patch('torch.cuda.memory_reserved', return_value=4 * 2**30), patch('torch.cuda.memory_allocated', return_value=2**30):
         assert planner._memory_budget() == 5 * 2**30
@@ -58,6 +64,41 @@ def validate_policy():
             assert 'one FFT coil' in str(exc)
         else:
             raise AssertionError('Insufficient single-coil workspace must fail explicitly')
+
+
+def validate_unshifted_normal(device):
+    for nz, shape in ((1, (9, 7)), (5, (9, 7)), (4, (8, 6))):
+        for dtype in (torch.complex64, torch.complex128):
+            for state_batching in ('0', '1'):
+                with patch.dict(os.environ, {'GRICS_STATE_BATCH': state_batching}):
+                    maps, image, _, motion, samples = inputs(nz, dtype, 'gather', 'rigid', device, shape=shape, coils=3)
+                    operator = EncodingOperator(maps, image.numel(), samples, 2, motion)
+                    expected = operator.adjoint(operator.forward(image))
+                    actual = operator.normal(image)
+                    tolerance = 5e-5 if dtype == torch.complex64 else 1e-10
+                    torch.testing.assert_close(actual, expected, atol=tolerance, rtol=tolerance)
+    print(f'PASS: {device}: unshifted normal equals centered adjoint(forward) for odd/even axes, complex coil maps, nonzero motion, both precisions, and both state batching paths.')
+
+
+def validate_motion_phase_normal(device):
+    for nz in (1, 5):
+        for dtype in (torch.complex64, torch.complex128):
+            maps, image, alpha, _, samples = inputs(nz, dtype, 'gather', 'rigid', device, shape=(9, 7), coils=3)
+            motion = MotionOperator(9, 7, alpha, 'rigid', Nz=nz, compute_dtype=dtype, warp_backend='sparse', interpolation='fourier')
+            jacobian = MotionPerturbationSimulator(maps, image.numel(), samples, 2, image, motion)
+            delta = torch.randn_like(alpha, dtype=torch.complex128)
+            expected = jacobian.adjoint(jacobian.forward(delta))
+            with patch.object(jacobian, 'forward', side_effect=AssertionError('Phase normal must not allocate full k-space')), patch.object(jacobian, 'adjoint', side_effect=AssertionError('Phase normal must not back-project full k-space')):
+                actual = jacobian.normal(delta)
+            torch.testing.assert_close(actual, expected, atol=2e-3 if dtype == torch.complex64 else 1e-8, rtol=1e-4 if dtype == torch.complex64 else 1e-10)
+            assert jacobian._phase_normal
+            # Repeated state masks retain the composed path rather than ignoring cross-state terms.
+            overlapping = [[group.clone() for group in repetition] for repetition in samples]
+            overlapping[0][1] = overlapping[0][0].clone()
+            other = MotionPerturbationSimulator(maps, image.numel(), overlapping, 2, image, motion)
+            torch.testing.assert_close(other.normal(delta), other.adjoint(other.forward(delta)), atol=0, rtol=0)
+            assert not other._phase_normal
+    print(f'PASS: {device}: Fourier rigid motion normal matches adjoint(forward) without full k-space calls; 2D/3D odd axes, both precisions, and explicit overlap handling.')
 
 
 def validate_operators(device):
@@ -87,7 +128,7 @@ def validate_operators(device):
                                     budget = 2 * unit
                                     with patch.object(full._coil_batches, '_memory_budget', return_value=1000 * unit):
                                         expected = [full.forward(vector), full.adjoint(residual), full.normal(vector)]
-                                    with patch.object(chunk._coil_batches, '_memory_budget', return_value=budget):
+                                    with patch.object(chunk._coil_batches, '_memory_budget', return_value=budget), patch.object(chunk._coil_batches, '_cpu_budget', budget):
                                         actual = [chunk.forward(vector), chunk.adjoint(residual), chunk.normal(vector)]
                                     for a, b in zip(actual, expected):
                                         torch.testing.assert_close(a, b, atol=tol * 10, rtol=tol * 10)
@@ -132,8 +173,12 @@ if __name__ == '__main__':
     torch.set_default_dtype(torch.float64)  # Same geometry precision as initialize_runtime().
     torch.manual_seed(43)
     validate_policy()
+    validate_unshifted_normal('cpu')
+    validate_motion_phase_normal('cpu')
     validate_operators('cpu')
     if torch.cuda.is_available():
+        validate_unshifted_normal('cuda')
+        validate_motion_phase_normal('cuda')
         validate_operators('cuda')
         measure_gpu_peak()
     else:

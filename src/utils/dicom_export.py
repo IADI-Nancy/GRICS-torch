@@ -28,6 +28,11 @@ def write_reconstruction_dicom(
     use_reference_geometry: bool = True,
     pixel_value_range: tuple[float, float] | None = None,
     sequence_index: int | None = 0,
+    image_component: str | None = None,
+    patient_name: str | None = None,
+    patient_id: str | None = None,
+    superior_first: bool = False,
+    protocol_name: str | None = None,
 ) -> Path:
     """
     Write a single-frame DICOM file for a reconstructed MR image.
@@ -42,11 +47,19 @@ def write_reconstruction_dicom(
     DICOM donor. pixel_value_range selects fixed scaling with rescale tags;
     use (-0.5, 0.5) for a signed MP2RAGE combination. sequence_index selects
     inversion time/flip angle; None omits those tags for a combined image.
+    image_component overrides the DICOM component tag; P requires real phase
+    values and an explicit pixel range in radians. Patient overrides replace
+    raw/donor identity. superior_first reverses predominantly superior-pointing
+    stored rows together with their geometry, preserving physical coordinates.
     """
     from src.utils.ismrmrd_io import acquisition_header
 
     if sequence_index is not None and (type(sequence_index) is not int or sequence_index < 0):
         raise ValueError('sequence_index must be a nonnegative integer or None for a combined image.')
+    if image_component not in (None, 'M', 'R', 'I', 'P'):
+        raise ValueError('image_component must be M, R, I, P, or None for automatic metadata.')
+    if image_component == 'P' and pixel_value_range is None:
+        raise ValueError('Phase export requires an explicit pixel_value_range in radians.')
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -82,6 +95,8 @@ def write_reconstruction_dicom(
         _copy_geometry_fields(ds, header, pixel_array.shape, slice_index, images_in_acquisition, raw_data, geometry)
     else:
         _set_reference_geometry_fields(ds, reference_dicom, pixel_array.shape, images_in_acquisition)
+    if superior_first:
+        pixel_array = _orient_superior_first(ds, pixel_array)
     _set_pixel_fields(ds, pixel_array, reference_dicom)
     if pixel_value_range is not None:
         for keyword in ('VOILUTSequence', 'ModalityLUTSequence', 'RealWorldValueMappingSequence', 'PixelPaddingValue', 'PixelPaddingRangeLimit'):
@@ -94,6 +109,10 @@ def write_reconstruction_dicom(
         ds.WindowWidth = high - low
         ds.VOILUTFunction = 'LINEAR_EXACT'
         ds.ImageType = ['DERIVED', 'PRIMARY', 'R' if low < 0 else 'M', 'ND']
+    if image_component is not None:
+        ds.ImageType = ['DERIVED', 'PRIMARY', image_component, 'ND']
+        if image_component == 'P':
+            ds.RescaleType = 'RAD'
     _add_minimal_mr_fields(ds, header, only_missing=reference_dicom is not None, sequence_index=sequence_index)
     # A supplied UID explicitly identifies a series' study/frame, including
     # when a donor supplies the remaining public metadata.
@@ -101,6 +120,12 @@ def write_reconstruction_dicom(
         ds.StudyInstanceUID = study_instance_uid
     if frame_of_reference_uid is not None:
         ds.FrameOfReferenceUID = frame_of_reference_uid
+    if patient_name is not None:
+        ds.PatientName = patient_name
+    if patient_id is not None:
+        ds.PatientID = patient_id
+    if protocol_name is not None:
+        ds.ProtocolName = protocol_name
 
     ds.save_as(output_path, enforce_file_format=True)
     return output_path
@@ -109,7 +134,7 @@ def write_reconstruction_dicom(
 
 def write_volume_dicoms(image, output_dir, raw_data, *, series_number=1001, reference_dicom_path=None,
                         series_description='GRICS reconstruction RESEARCH ONLY', study_instance_uid=None,
-                        frame_of_reference_uid=None, pixel_value_range=None, sequence_index=0):
+                        frame_of_reference_uid=None, pixel_value_range=None, sequence_index=0, image_component=None, patient_name=None, patient_id=None, superior_first=False, protocol_name=None):
     """Export a postprocessed [Nx, Ny, Nz] volume as a single-frame MR series.
 
     Siemens 3D acquisition positions describe the slab center, not kz partitions.
@@ -168,6 +193,9 @@ def write_volume_dicoms(image, output_dir, raw_data, *, series_number=1001, refe
             reference_dicom_path=reference_dicom_path, use_reference_geometry=False,
             pixel_value_range=pixel_value_range,
             sequence_index=sequence_index,
+            image_component=image_component,
+            patient_name=patient_name, patient_id=patient_id, superior_first=superior_first,
+            protocol_name=protocol_name,
             **uids)
         paths.append(path)
     return paths, uids
@@ -546,6 +574,17 @@ def _require_slice_geometry(raw_data: Any | None, slice_index: int | None) -> An
     if geometry is None:
         raise ValueError(f"DICOM export missing raw geometry for slice {int(slice_index)}.")
     return geometry
+
+
+def _orient_superior_first(ds: Any, pixel_array: np.ndarray) -> np.ndarray:
+    # Reverse inferior-to-superior stored rows without moving physical voxels.
+    column_cosine = np.asarray(ds.ImageOrientationPatient[3:], dtype=float)
+    if column_cosine[2] > max(abs(column_cosine[0]), abs(column_cosine[1])):
+        position = np.asarray(ds.ImagePositionPatient, dtype=float)
+        ds.ImagePositionPatient = (position + (pixel_array.shape[0] - 1) * float(ds.PixelSpacing[0]) * column_cosine).tolist()
+        ds.ImageOrientationPatient = [*ds.ImageOrientationPatient[:3], *(-column_cosine).tolist()]
+        return np.ascontiguousarray(pixel_array[::-1])
+    return pixel_array
 
 
 def _set_scanner_geometry(ds: Any, geometry: Any, rows: int, cols: int) -> None:

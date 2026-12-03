@@ -254,7 +254,7 @@ class RawDataPreparer:
     def read_data(self, *, cache=None):
         """Return the complete synchronized acquisition, optionally using the shared cache.
 
-        ``ismrmrd_header`` contains the complete original XML header as text;
+        ``ismrmrd_header`` contains the XML header used for gridding, including logged Siemens centre corrections;
         Cached H5 files store it as a separate scalar UTF-8 dataset of the same name.
         ``self.synchronization`` retains the full aligned traces for display.
         """

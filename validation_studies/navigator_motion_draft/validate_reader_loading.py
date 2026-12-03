@@ -126,8 +126,109 @@ def validate_flags(folder):
     print('PASS: generic flagged navigators, noise/dummy/feedback filtering, both calibration flags cropped correctly, navigator-only path decodes no imaging samples.')
 
 
+def validate_duplicate_calibration(folder):
+    path = folder / 'duplicate_calibration.mrd'
+    original = folder / 'calibration_header.mrd'
+    fixture.write_fixture(original)
+    with ReadOnlyDataset(original) as source:
+        header = ismrmrd.xsd.CreateFromDocument(source.read_xml_header())
+    header.encoding[0].encodingLimits.repetition = ismrmrd.xsd.limitType(minimum=0, maximum=1, center=0)
+    header.encoding[0].reconSpace.matrixSize.x = 8
+    dataset = ismrmrd.Dataset(str(path), 'dataset', create_if_needed=True)
+    dataset.write_xml_header(ismrmrd.xsd.ToXML(header))
+    # Same location, distinct complex values and flags. Reference averaging must
+    # exclude ordinary imaging, include both calibration flags and repetitions,
+    # and leave a singly acquired calibration line unscaled.
+    entries = [(0, 0, 1 + 2j, ismrmrd.ACQ_IS_PARALLEL_CALIBRATION),
+               (0, 0, 3 + 4j, ismrmrd.ACQ_IS_PARALLEL_CALIBRATION_AND_IMAGING),
+               (1, 0, 5 + 6j, ismrmrd.ACQ_IS_PARALLEL_CALIBRATION),
+               (0, 0, 9 + 10j, None),
+               (0, 1, 7 + 8j, ismrmrd.ACQ_IS_PARALLEL_CALIBRATION)]
+    try:
+        for index, (rep, ky, value, flag) in enumerate(entries):
+            acquisition = ismrmrd.Acquisition.from_array(np.full((2, 16), value, dtype=np.complex64))
+            acquisition.idx.repetition, acquisition.idx.kspace_encode_step_1 = rep, ky
+            acquisition.acquisition_time_stamp = 10000 + index
+            if flag is not None:
+                acquisition.setFlag(flag)
+            dataset.append_acquisition(acquisition)
+    finally:
+        dataset.close()
+    def cropped(value):
+        samples = torch.full((2, 16), value, dtype=torch.complex128)
+        return fftnc(ifftnc(samples, dims=(-1,))[:, 4:12], dims=(-1,))
+    for device in ['cpu'] + (['cuda'] if torch.cuda.is_available() else []):
+        raw = ISMRMRDReader(path, device=device).read_data()
+        reference = raw['reference_kspace'].cpu()
+        torch.testing.assert_close(reference[:, 0, :, 1, 1], cropped(3 + 4j))
+        torch.testing.assert_close(reference[:, 0, :, 2, 1], cropped(7 + 8j))
+        torch.testing.assert_close(raw['kspace'][:, 0, :, 1, 1].cpu(), cropped((13 + 16j) / 3))
+        torch.testing.assert_close(raw['kspace'][:, 1, :, 1, 1].cpu(), cropped(5 + 6j))
+        assert torch.count_nonzero(reference[:, 0, :, 0, :]) == 0
+        assert len(raw['time_seconds']) == len(entries)
+        print(f'PASS: {device}: duplicate calibration complex means, independent imaging counts, both calibration flags/repetitions, single/missing calibration lines, and preserved readout times.')
+
+
+def validate_siemens_centres(folder):
+    original, corrected = folder / 'centre_reference.mrd', folder / 'centre_conflict.mrd'
+    fixture.write_fixture(original)
+    with ReadOnlyDataset(original) as source:
+        header = ismrmrd.xsd.CreateFromDocument(source.read_xml_header())
+        header.acquisitionSystemInformation = ismrmrd.xsd.acquisitionSystemInformationType(systemVendor='SIEMENS')
+        header.encoding[0].encodingLimits.kspace_encoding_step_2.center = 1  # Raw Siemens centre is 2.
+        target = ismrmrd.Dataset(str(corrected), 'dataset', create_if_needed=True)
+        try:
+            target.write_xml_header(ismrmrd.xsd.ToXML(header))
+            for index in range(source.number_of_acquisitions()):
+                acq = source.read_acquisition(index)
+                acq.idx.user[5], acq.idx.user[6] = 4, 2
+                target.append_acquisition(acq)
+        finally:
+            target.close()
+    for set_index in (0, 1):
+        reference = ISMRMRDReader(original, read_navigators=True, navigator_type='mosar', imaging_set=set_index).read_data()
+        reader = ISMRMRDReader(corrected, read_navigators=True, navigator_type='mosar', imaging_set=set_index)
+        actual = reader.read_data()
+        torch.testing.assert_close(actual['kspace'], reference['kspace'], rtol=0, atol=0)
+        for key in ('idx_ky', 'idx_kz', 'time_seconds'):
+            np.testing.assert_array_equal(actual[key], reference[key])
+        assert [n['acquisition_index'] for n in actual['navigators']] == [n['acquisition_index'] for n in reference['navigators']]
+        assert ismrmrd.xsd.CreateFromDocument(actual['ismrmrd_header']).encoding[0].encodingLimits.kspace_encoding_step_2.center == 2
+    with ReadOnlyDataset(corrected) as source:
+        header = ismrmrd.xsd.CreateFromDocument(source.read_xml_header())
+        heads = source.read_acquisition_headers()
+    assert header.encoding[0].encodingLimits.kspace_encoding_step_2.center == 1  # Source file is untouched.
+    # Unpopulated fields and other vendors retain XML; populated conflicts fail explicitly.
+    unset = heads.copy()
+    unset['idx']['user'][:, 5:7] = 0
+    assert not ISMRMRDReader._correct_siemens_encoding_centres(copy.deepcopy(header), unset)
+    other = copy.deepcopy(header)
+    other.acquisitionSystemInformation.systemVendor = 'OTHER'
+    assert not ISMRMRDReader._correct_siemens_encoding_centres(other, heads)
+    assert other.encoding[0].encodingLimits.kspace_encoding_step_2.center == 1
+    for kind in ('inconsistent', 'outside'):
+        invalid = heads.copy()
+        if kind == 'inconsistent':
+            invalid['idx']['user'][0, 6] = 1
+        else:
+            invalid['idx']['user'][:, 6] = 100
+        try:
+            ISMRMRDReader._correct_siemens_encoding_centres(copy.deepcopy(header), invalid)
+        except ValueError as error:
+            assert ('Inconsistent' if kind == 'inconsistent' else 'outside') in str(error)
+        else:
+            raise AssertionError(f'Invalid {kind} Siemens centres accepted')
+    ignored = heads.copy()
+    ignored['flags'][0] = 1 << (ismrmrd.ACQ_IS_NOISE_MEASUREMENT - 1)
+    ignored['idx']['user'][0, 6] = 100
+    assert ISMRMRDReader._correct_siemens_encoding_centres(copy.deepcopy(header), ignored)
+    print('PASS: Siemens centre correction preserves both contrasts, navigator identity, gridding and returned XML; source unchanged, unset/other-vendor fields retained, invalid centres rejected, noise excluded.')
+
+
 if __name__ == '__main__':
     torch.set_num_threads(2)
     with TemporaryDirectory(prefix='reader-loading-') as directory:
+        validate_siemens_centres(Path(directory))
         validate_mosar(Path(directory))
         validate_flags(Path(directory))
+        validate_duplicate_calibration(Path(directory))

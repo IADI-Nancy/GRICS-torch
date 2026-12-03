@@ -60,9 +60,9 @@ _PHYSIOLOGICAL_DATA_KEYS = {
 }
 _PHYSIO_CLOCK_KEYS = {'physio_clock_drift_seconds'}
 _POLARIS_KEYS = {'polaris_channel_mode', 'polaris_lowpass_cutoff_hz'}
-_NAVIGATOR_KEYS = {'navigator_type', 'navigator_set', 'navigator_imaging_set', 'navigator_eigenmodes', 'navigator_directions', 'navigator_startup_profiles',
+_NAVIGATOR_KEYS = {'navigator_signal_source', 'navigator_type', 'navigator_set', 'navigator_imaging_set', 'navigator_eigenmodes', 'navigator_directions', 'navigator_startup_profiles',
                    'navigator_regularization', 'navigator_resolution_levels', 'navigator_registration_loops', 'navigator_extrapolation'}
-_CSM_ESPIRIT_KEYS = {'coil_sensitivity_method', 'espirit_calibration_width', 'espirit_kernel_width', 'espirit_max_iter'}
+_CSM_ESPIRIT_KEYS = {'coil_sensitivity_method', 'espirit_calibration_width', 'espirit_kernel_width', 'espirit_max_iter', 'espirit_svd_threshold', 'espirit_eigenvalue_crop', 'espirit_workspace_mb'}
 _CSM_ODILLE_SPLINE_KEYS = {'coil_sensitivity_method', 'spline_magnitude_smoothing', 'spline_phase_smoothing', 'coil_sensitivity_eps'}
 _CSM_KEYS = _CSM_ESPIRIT_KEYS | _CSM_ODILLE_SPLINE_KEYS
 _CALIBRATION_IMAGE_KEYS = {'calibration_image_smoothing'}
@@ -102,7 +102,7 @@ _FILE_SCHEMAS = {
     'calibration_image': {'calibration_image': _CALIBRATION_IMAGE_KEYS},
 }
 _OVERRIDE_KEYS = (_CALIBRATION_IMAGE_KEYS | _PATH_KEYS | _RUNTIME_KEYS | _NORMALIZATION_KEYS | (_CSM_KEYS - {'coil_sensitivity_method'}) |
-                  (_RECONSTRUCTION_KEYS - {'coil_sensitivity_config'}) | _SAMPLING_KEYS | _SHEPP_KEYS | _IMAGE_KEYS |
+                  _RECONSTRUCTION_KEYS | _SAMPLING_KEYS | _SHEPP_KEYS | _IMAGE_KEYS |
                   _MOTION_KEYS | _PHYSIOLOGICAL_DATA_KEYS | _POLARIS_KEYS | _PHYSIO_CLOCK_KEYS | _NAVIGATOR_KEYS)
 _BOOL_KEYS = {
     'save_debug_plots', 'use_deterministic_algorithms',
@@ -224,6 +224,9 @@ def _validate_physiological_data(cfg):
     }
     if data_type.endswith('-navigators'):
         _require(cfg, _NAVIGATOR_KEYS, 'navigator')
+        _choice(cfg['navigator_signal_source'], 'navigator_signal_source', {'navigator', 'linear_time'})
+        if (cfg['navigator_signal_source'] == 'linear_time') != (cfg['motion_binning_mode'] == 'uniform_time'):
+            raise ValueError('linear_time navigator_signal_source and uniform_time motion_binning_mode must be selected together.')
         _choice(cfg['navigator_type'], 'navigator_type', {'mosar', 'mosar-mprage'})
         _integer(cfg['navigator_set'], 'navigator_set', 0)
         if cfg['navigator_set'] not in (0, 1):
@@ -239,8 +242,8 @@ def _validate_physiological_data(cfg):
         directions = cfg['navigator_directions']
         if not isinstance(directions, list) or not directions or any(type(value) is not int or value not in (0, 1, 2) for value in directions) or len(set(directions)) != len(directions):
             raise ValueError('navigator_directions must be a nonempty list of distinct integers from 0, 1, 2.')
-        if cfg['navigator_type'] == 'mosar-mprage' and (cfg['navigator_set'] != 0 or cfg['navigator_imaging_set'] != 0 or directions != [0]):
-            raise ValueError('mosar-mprage requires navigator_set=0, navigator_imaging_set=0, and navigator_directions=[0].')
+        if cfg['navigator_type'] == 'mosar-mprage' and (cfg['navigator_set'] != 0 or cfg['navigator_imaging_set'] != 0):
+            raise ValueError('mosar-mprage requires navigator_set=0 and navigator_imaging_set=0.')
         levels = cfg['navigator_resolution_levels']
         if not isinstance(levels, list) or not levels:
             raise ValueError('navigator_resolution_levels must be a nonempty list.')
@@ -304,8 +307,12 @@ def _validate_csm(cfg):
             "and from the Python load_config(overrides=...) dictionary; "
             "changing the TOML selection alone does not remove explicit Python overrides.")
     if method == 'espirit':
-        for key in ('espirit_calibration_width', 'espirit_kernel_width', 'espirit_max_iter'):
+        for key in ('espirit_calibration_width', 'espirit_kernel_width', 'espirit_max_iter', 'espirit_workspace_mb'):
             _integer(cfg[key], key)
+        _number(cfg['espirit_svd_threshold'], 'espirit_svd_threshold', positive=True, maximum=1)
+        if cfg['espirit_svd_threshold'] >= 1:
+            raise ValueError('espirit_svd_threshold must be strictly less than 1.')
+        _number(cfg['espirit_eigenvalue_crop'], 'espirit_eigenvalue_crop', minimum=0, maximum=1)
         if cfg['espirit_kernel_width'] > cfg['espirit_calibration_width']:
             raise ValueError('espirit_kernel_width cannot exceed espirit_calibration_width.')
     else:
@@ -467,6 +474,9 @@ def _validate_reconstruction(cfg):
     _require(cfg, required, 'reconstruction')
     if cfg['motion_binning_mode'] == 'kspace_energy':
         _require(cfg, {'motion_quantization_bins'}, 'kspace-energy motion binning')
+    elif cfg['motion_binning_mode'] == 'uniform_time':
+        if 'motion_quantization_bins' in cfg:
+            _integer(cfg['motion_quantization_bins'], 'motion_quantization_bins')
     elif 'motion_quantization_bins' in cfg:
         raise ValueError('motion_quantization_bins is only valid when motion_binning_mode="kspace_energy".')
     if cfg['cg_use_reg_scale_proxy']:
@@ -526,7 +536,7 @@ def _validate_reconstruction(cfg):
             _number(value, key, minimum=0)
     if cfg['reconstruction_motion_type'] == 'non-rigid' and cfg['motion_preconditioner'] and cfg['lambda_m'] == 0:
         raise ValueError('motion_preconditioner=true requires lambda_m > 0.')
-    _choice(cfg['motion_binning_mode'], 'motion_binning_mode', {'kmeans', 'kspace_energy'})
+    _choice(cfg['motion_binning_mode'], 'motion_binning_mode', {'kmeans', 'kspace_energy', 'uniform_time'})
     if cfg['motion_binning_mode'] == 'kspace_energy':
         _integer(cfg['motion_quantization_bins'], 'motion_quantization_bins', 2)
     configured_states = cfg['N_motion_states']
@@ -674,6 +684,8 @@ def load_config(*, data_type, reconstruction_config, sampling_config=None, motio
     cfg = _load_general_config(root)
     cfg['data_type'] = data_type
     cfg.update(_load_reconstruction_config(reconstruction_config))
+    if overrides and 'coil_sensitivity_config' in overrides:
+        cfg['coil_sensitivity_config'] = overrides['coil_sensitivity_config']
     cfg.update(_load_coil_sensitivity_config(root, cfg))
     cfg.update(_load_toml_flat(root / 'coil_sensitivity_and_calibration' / 'calibration_image.toml', 'calibration_image'))
     cfg.update(_load_source_config(root, cfg))

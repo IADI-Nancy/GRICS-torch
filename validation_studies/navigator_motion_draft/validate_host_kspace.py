@@ -84,6 +84,7 @@ def validate_gn():
     for host in (False, True):
         data = dict(base, ReconstructedImage=image.clone(), MotionModel=alpha.clone())
         device = torch.device('cpu' if host else 'cuda')
+        data['KspaceData'] = base['KspaceData'].to(device)
         def checked_zeros(*args, **kwargs):
             shape = args[0] if args else kwargs.get('size')
             if host and isinstance(shape, (tuple, list)) and tuple(shape) == (maps.shape[0],2,image.numel()):

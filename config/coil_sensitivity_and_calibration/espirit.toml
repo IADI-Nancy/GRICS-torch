@@ -1,12 +1,18 @@
 [coil_sensitivity]
 # Coil-map method; choose "espirit" or "odille-spline". This file selects ESPIRiT.
-# "espirit" requires espirit_calibration_width, espirit_kernel_width and espirit_max_iter.
+# ESPIRiT calibration, eigenvalue thresholds and spatial workspace are configured below.
 # Omit spline_magnitude_smoothing, spline_phase_smoothing and coil_sensitivity_eps.
 # Switch the whole coil-sensitivity config when changing methods.
 coil_sensitivity_method = "espirit"
 # Square/cubic calibration region width; use a positive integer that fits every encoded spatial axis.
-espirit_calibration_width = 48
+espirit_calibration_width = 24
 # ESPIRiT kernel width; use a positive integer no greater than espirit_calibration_width.
-espirit_kernel_width = 12
+espirit_kernel_width = 6
 # ESPIRiT power-method iterations; use any positive integer.
 espirit_max_iter = 100
+# Singular-value cutoff relative to the largest value; use a number strictly between 0 and 1.
+espirit_svd_threshold = 0.02
+# Keep map voxels whose estimated eigenvalue exceeds this threshold; use a number from 0 to 1.
+espirit_eigenvalue_crop = 0.80
+# Temporary spatial evaluation workspace in MiB; use a positive integer, e.g. 256, 512 or 1024. Full output maps and calibration SVD storage are additional.
+espirit_workspace_mb = 512

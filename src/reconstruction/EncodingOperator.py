@@ -120,9 +120,9 @@ class EncodingOperator:
                 del WFT
         return KspaceData.flatten()
 
-    def residual(self, image, measured):
+    def residual(self, image, measured, *, output_device=None):
         """Compute measured-minus-predicted with one full buffer, CPU-stored if needed."""
-        device = self._coil_batches.kspace_output_device(self.Nex, self.Nsamples)
+        device = self._coil_batches.kspace_output_device(self.Nex, self.Nsamples) if output_device is None else torch.device(output_device)
         residual = self.forward(image, output_device=device).reshape(self.smaps.shape[0], self.Nex, self.Nsamples)
         measured = measured.reshape_as(residual)
         # Subtract coil by coil to avoid a second full prediction or host copy.
@@ -158,12 +158,12 @@ class EncodingOperator:
             W = self.motionOperator.warp_all(image_flat, (s0, s1)).reshape(s1 - s0, 1, *self._shape)
             Y = torch.zeros((s1 - s0, image_flat.numel()), dtype=self.compute_dtype, device=self.device)
             for c0, c1 in self._coil_batches.batches(s1 - s0):
-                WFT = fftnc(W * self._coil_batches.coil_maps(c0, c1).unsqueeze(0), dims=phase_dims)
+                WFT = torch.fft.fftn(W * self._coil_batches.coil_maps(c0, c1).unsqueeze(0), dim=phase_dims, norm="ortho")
                 for nex in range(self.Nex):
                     masks = self._stacked_masks[nex]
                     if masks is None:
                         continue
-                    img = ifftnc(WFT * masks[s0:s1], dims=phase_dims)
+                    img = torch.fft.ifftn(WFT * masks[s0:s1], dim=phase_dims, norm="ortho")
                     Y += (img * self._coil_batches.coil_maps(c0, c1, conjugate=True).unsqueeze(0)).sum(dim=1).reshape(s1 - s0, -1)
                     del img
                 del WFT
@@ -194,7 +194,7 @@ class EncodingOperator:
         return Image.flatten().to(torch.complex128)
 
     def _build_phase_encoding_masks(self):
-        """Extract each state's phase mask from its complete readout lines."""
+        """Extract phase masks in unshifted FFT order for the normal operator."""
         Ncoils, Nx, Ny, Nz = self.smaps.shape
         phase_shape = (Ny, Nz) if Nz > 1 else (Ny,)
         masks = []
@@ -211,7 +211,7 @@ class EncodingOperator:
                 phase_indices = SamplingIndices[SamplingIndices < Ny * Nz]
                 phase_mask = torch.zeros(Ny * Nz, dtype=torch.bool, device=self.device)
                 phase_mask[phase_indices] = True
-                nex_masks.append(phase_mask.reshape(phase_shape))
+                nex_masks.append(torch.fft.ifftshift(phase_mask.reshape(phase_shape)))
             masks.append(nex_masks)
         return masks
 
@@ -231,6 +231,24 @@ class EncodingOperator:
                     return False
         return True
 
+    def normal_state(self, image, motion_state):
+        """Apply one state's coil/phase normal kernel, without image warping."""
+        if not self._complete_lines:
+            raise ValueError('The phase normal kernel requires complete readout lines.')
+        image = image.reshape(self._shape).to(self.compute_dtype)
+        result = torch.zeros_like(image)
+        for c0, c1 in self._coil_batches.batches():
+            spectrum = torch.fft.fftn(image.unsqueeze(0) * self._coil_batches.coil_maps(c0, c1), dim=self._phase_fft_dims, norm="ortho")
+            for nex in range(self.Nex):
+                phase_mask = self._phase_encoding_masks[nex][motion_state]
+                if phase_mask is None:
+                    continue
+                coil_images = torch.fft.ifftn(spectrum * phase_mask, dim=self._phase_fft_dims, norm="ortho")
+                result += (coil_images * self._coil_batches.coil_maps(c0, c1, conjugate=True)).sum(dim=0)
+                del coil_images
+            del spectrum
+        return result
+
     def normal(self, image):
         """Apply E^H E using only the phase-encoding FFTs (y, or y and z).
 
@@ -240,6 +258,10 @@ class EncodingOperator:
             F_x^H (P^H P) F_x = P^H P.
 
         Thus E^H E = W^H S^H F_phase^H (P^H P) F_phase S W.
+        The Fourier-mask-Fourier-adjoint kernel is circular convolution, so
+        its input/output centering shifts cancel by translation invariance:
+        Fc^H M Fc = F^H ifftshift(M) F. Masks are shifted once at construction;
+        no coil-volume shifts are needed in repeated CG normal products.
         Coil weighting and image warping stay on their original sides of
         the FFTs; neither needs to commute with the sampling mask.
         """
@@ -252,16 +274,6 @@ class EncodingOperator:
         Image = torch.zeros(self._shape, dtype=self.compute_dtype, device=self.device)
         for motion_state in range(N_motion_states):
             WarpedImage = self._warp(image_flat, motion_state)
-            ImageSum = torch.zeros_like(Image)
-            for c0, c1 in self._coil_batches.batches():
-                WarpedImageFT = fftnc(WarpedImage.unsqueeze(0) * self._coil_batches.coil_maps(c0, c1), dims=self._phase_fft_dims)
-                for nex in range(self.Nex):
-                    phase_mask = self._phase_encoding_masks[nex][motion_state]
-                    if phase_mask is None:
-                        continue
-                    image_coils = ifftnc(WarpedImageFT * phase_mask, dims=self._phase_fft_dims)
-                    ImageSum += (image_coils * self._coil_batches.coil_maps(c0, c1, conjugate=True)).sum(dim=0)
-                    del image_coils
-                del WarpedImageFT
+            ImageSum = self.normal_state(WarpedImage, motion_state)
             Image += self._unwarp(ImageSum, motion_state)
         return Image.flatten().to(torch.complex128)

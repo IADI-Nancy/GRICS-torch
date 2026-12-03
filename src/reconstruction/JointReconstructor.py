@@ -106,14 +106,14 @@ class JointReconstructor:
         if params.use_calibration_weighted_image and calibration_image_prior is None:
             if external_image_regularizer is not None:
                 raise ValueError("Calibration-weighted images cannot be combined with an external image regularizer.")
-            calibration_image_prior = CalibrationImageCalculator(params).calculate(KspaceData)
+            calibration_image_prior = CalibrationImageCalculator(params, device=smaps.device).calculate(KspaceData)
         Ncoils, Nx_full, Ny_full, Nz_full = smaps.shape
 
         # Parameters constant for all resolutions        
         self.params = params
         self.Ncoils = Ncoils
         self.Nz_full = int(Nz_full)
-        self.device = KspaceData.device
+        self.device = smaps.device
         if self.params.reconstruction_motion_type == "rigid":
             self.Nalpha = 6 if self.Nz_full > 1 else 3
         else:
@@ -256,16 +256,14 @@ class JointReconstructor:
         return scale.flatten()
 
     def _build_pseudo_gauss_seidel_motion_preconditioner(self, jacobian, solver, data):
-        from src.reconstruction.joint_reconstructor_utils.motion_preconditioners import PseudoGaussSeidelMotionPreconditioner
-
         if self.regularization_scaling == "voxel_aware":
             spacing, _ = self._level_voxel_spacing_and_sqrt_voxel_count_ratio(data)
             image_scale = self.kspace_scale
         else:
             spacing = (1.0,) * self.Nalpha
             image_scale = 1.0
-        return PseudoGaussSeidelMotionPreconditioner.from_motion_simulator(
-            jacobian, lambda_scaled=math.sqrt(solver._effective_lambda()) * image_scale,
+        return jacobian.build_preconditioner(
+            lambda_scaled=math.sqrt(solver._effective_lambda()) * image_scale,
             voxel_spacing=spacing, image_scale=image_scale)
 
     def _solve_motion(self, Data_res, residual, *, max_iterations=None):

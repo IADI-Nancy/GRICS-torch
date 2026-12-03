@@ -66,6 +66,7 @@ class DataPreparer:
         self.grics_reference_image = None
         self.kspace_scale = 1.0
         self._reconstruction_data_prepared = False
+        self._contrast_data_prepared = False
 
     def load_input_data(self):
         """Load or generate input data once for subsequent reconstruction preparation."""
@@ -97,10 +98,16 @@ class DataPreparer:
         if hasattr(loader, "phantom_generated"):
             self.phantom_generated = loader.phantom_generated
 
-    def prepare_reconstructor_inputs(self, slice_idx=None, *, coil_sensitivity_maps=None):
-        """Prepare inputs, optionally reusing complex coil maps from another contrast."""
+    def prepare_reconstructor_inputs(self, slice_idx=None, *, coil_sensitivity_maps=None, defer_motion_binning=False):
+        """Prepare inputs, optionally reusing coil maps or deferring shared contrast binning.
 
-        ensure_input_loaded_and_reconstruction_not_prepared(self.input_loader, self._reconstruction_data_prepared)
+        Deferred inputs can be captured by PreparedContrast; the single-image
+        reconstructor remains unavailable until a sampling partition is prepared.
+        """
+
+        ensure_input_loaded_and_reconstruction_not_prepared(self.input_loader, self._reconstruction_data_prepared or self._contrast_data_prepared)
+        if type(defer_motion_binning) is not bool:
+            raise ValueError('defer_motion_binning must be a boolean.')
         slice_idx = select_input_slice_if_needed(self.input_loader, self.params, slice_idx)
 
         if slice_idx is not None:
@@ -130,14 +137,16 @@ class DataPreparer:
         # Set a shared display range for initial and final motion plots.
         self._prepare_motion_plot_y_limits()
         # Group acquired samples into the motion states consumed by reconstruction.
-        self._build_binned_sampling_indices()
-        # Collect motion and sampling metadata used by reconstruction plots.
-        self._prepare_motion_plot_context()
+        if not defer_motion_binning:
+            self._build_binned_sampling_indices()
+            # Collect motion and sampling metadata used by reconstruction plots.
+            self._prepare_motion_plot_context()
         # Save optional images and motion diagnostics from preprocessing.
         self._save_initial_data()
         # Release the potentially large simulator before reconstruction starts.
         del motionSimulator
-        self._reconstruction_data_prepared = True
+        self._contrast_data_prepared = True
+        self._reconstruction_data_prepared = not defer_motion_binning
         return self
 
     def reconstruction_voxel_spacing(self):
@@ -168,14 +177,14 @@ class DataPreparer:
             f"(method={method})",
             flush=True,
         )
-        calculator = CoilSensitivityCalculator(self.params, sp_device=self.runtime.sp_device)
+        calculator = CoilSensitivityCalculator(self.params, device=self.runtime.t_device)
         self.smaps = calculator.calculate(
             self.kspace, reference_kspace=self.reference_kspace,
-        )
+        ).to(self.runtime.t_device)
 
     def _compute_calibration_image(self):
         """Prepare the image prior independently of the coil sensitivity method."""
-        calculator = CalibrationImageCalculator(self.params)
+        calculator = CalibrationImageCalculator(self.params, device=self.runtime.t_device)
         self.grics_reference_image = calculator.calculate(self.kspace)
 
     def _compute_ifft_image_from_input_kspace(self):
@@ -183,7 +192,7 @@ class DataPreparer:
         input_ifft_image = torch.zeros_like(self.smaps[0])
         planner = CoilBatchPlanner(self.smaps, self.kspace.dtype, 'input image')
         for start, end in planner.batches():
-            averaged_kspace = torch.mean(self.kspace[start:end], dim=1)
+            averaged_kspace = torch.mean(self.kspace[start:end].to(self.smaps.device), dim=1)
             coil_ifft_images = ifftnc(averaged_kspace, dims=(-3, -2, -1))
             input_ifft_image.add_(torch.sum(coil_ifft_images * self.smaps[start:end].conj(), dim=0))
             del averaged_kspace, coil_ifft_images
@@ -351,17 +360,20 @@ class DataPreparer:
 
         k = self.kspace
         if self.params.kspace_norm_mode == "max":
-            s = torch.max(torch.abs(k))
+            s = torch.stack([coil.abs().max() for coil in k]).max()
         elif self.params.kspace_norm_mode == "rms":
-            s = torch.linalg.norm(k.flatten()) / (k.numel() ** 0.5)
+            s = torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(coil) for coil in k])) / (k.numel() ** 0.5)
         else:
             raise ValueError(f"Unknown kspace_norm_mode: {self.params.kspace_norm_mode}")
 
         s = torch.clamp(s.real if torch.is_complex(s) else s, min=self.params.kspace_norm_eps)
         self.kspace_scale = float(s.item())
-        self.kspace = self.kspace / self.kspace_scale
+        # Preserve the loader source without a second full-sized division output.
+        self.kspace = self.kspace.clone()
+        self.kspace.div_(self.kspace_scale)
         if self.reference_kspace is not None:
-            self.reference_kspace = self.reference_kspace / self.kspace_scale
+            self.reference_kspace = self.reference_kspace.clone()
+            self.reference_kspace.div_(self.kspace_scale)
 
     def _save_initial_data(self):
         folder = self.params.initial_data_folder

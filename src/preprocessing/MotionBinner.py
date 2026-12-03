@@ -41,7 +41,7 @@ def _quantize_motion_features(x, n_bins):
 
 
 def _readout_kspace_energy(kspace, ky_idx, kz_idx, nex_idx):
-    """Return sum-of-squares k-space energy for each chronological readout."""
+    """Return per-readout energy with one coil of temporary magnitude storage."""
     if kspace is None:
         raise ValueError("kspace must be provided for kspace_energy motion binning.")
     values = torch.as_tensor(kspace)
@@ -51,7 +51,11 @@ def _readout_kspace_energy(kspace, ky_idx, kz_idx, nex_idx):
     if values.ndim == 4:  # [coil, Nex, kx, ky]
         values = values.unsqueeze(-1)
         kz_idx = None  # 2D input has no partition index, as in the original path.
-    energy = values.abs().square().sum(dim=(0, 2))
+    # Reduce one coil at a time. The full magnitude bank can consume several
+    # GiB in addition to the complex acquisition and sensitivity maps.
+    energy = torch.zeros((values.shape[1], *values.shape[3:]), dtype=values.real.dtype, device=values.device)
+    for coil in values:
+        energy.add_(coil.abs().square_().sum(dim=1))
     if kz_idx is None:
         if energy.shape[2] != 1:
             raise ValueError("kz_idx is required for multi-partition k-space.")
@@ -63,7 +67,7 @@ def _readout_kspace_energy(kspace, ky_idx, kz_idx, nex_idx):
     ):
         if torch.any(indices < 0) or torch.any(indices >= size):
             raise ValueError(f"{name} is outside the k-space {dimension} dimension.")
-    return energy[nex_idx.long(), ky_idx.long(), kz_idx.long()]
+    return energy[nex_idx.to(device=values.device, dtype=torch.long), ky_idx.to(device=values.device, dtype=torch.long), kz_idx.to(device=values.device, dtype=torch.long)]
 
 
 def _kspace_energy_binning(x, k, readout_energy, n_quantization_bins=256):
@@ -103,7 +107,48 @@ def _kspace_energy_binning(x, k, readout_energy, n_quantization_bins=256):
     return labels, centers
 
 
+def _uniform_time_binning(features, state_count):
+    """Split chronologically sorted readouts into equal-count contiguous groups."""
+    if features.ndim != 2 or features.shape[1] != 1 or not torch.isfinite(features).all():
+        raise ValueError('uniform_time binning requires one finite growing time channel.')
+    if not 1 <= state_count <= len(features):
+        raise ValueError('uniform_time requires 1 <= N_motion_states <= number of readouts.')
+    order = torch.argsort(features[:, 0], stable=True)
+    labels = torch.empty(len(features), dtype=torch.long, device=features.device)
+    centers = features.new_empty((state_count, 1))
+    groups = torch.tensor_split(order, state_count)
+    for state, indices in enumerate(groups):
+        labels[indices] = state
+        centers[state] = features[indices].mean(dim=0)
+    print(f'[motion binning] Uniform time order: {state_count} contiguous groups; {min(len(v) for v in groups)}–{max(len(v) for v in groups)} readouts per group; no energy weighting or k-means.', flush=True)
+    return labels, centers
+
+
 class MotionBinner:
+    @staticmethod
+    def assign_joint_states(motion_curves, readout_energies, params):
+        """Cluster all contrasts together, retaining one common state definition."""
+        if len(motion_curves) != len(readout_energies) or not motion_curves:
+            raise ValueError('Provide matching nonempty contrast signal and energy collections.')
+        features = torch.cat(motion_curves)
+        energy = torch.cat(readout_energies).to(features)
+        if features.ndim != 2 or energy.shape != (features.shape[0],) or not torch.isfinite(features).all() or not torch.isfinite(energy).all() or torch.any(energy < 0):
+            raise ValueError('Joint binning requires finite [readout, channel] signals and nonnegative per-readout energies.')
+        if params.N_motion_states == 1:
+            labels = torch.zeros(len(features), dtype=torch.long, device=features.device)
+            centers = features.mean(dim=0, keepdim=True)
+        elif params.motion_binning_mode == 'uniform_time':
+            labels, centers = _uniform_time_binning(features, params.N_motion_states)
+        elif params.motion_binning_mode == 'kspace_energy':
+            labels, centers = _kspace_energy_binning(features, params.N_motion_states, energy, params.motion_quantization_bins)
+        elif params.motion_binning_mode == 'kmeans':
+            if params.N_motion_states > len(features) or torch.all(features.amax(dim=0) == features.amin(dim=0)):
+                raise ValueError('Joint kmeans requires enough readouts and nonconstant signals.')
+            labels, centers = _kmeans_torch(features, params.N_motion_states)
+        else:
+            raise ValueError(f'Unsupported joint motion binning mode: {params.motion_binning_mode}.')
+        return labels.split([len(values) for values in motion_curves]), centers
+
     @staticmethod
     def assign_states(motion_curve, ky_idx, kz_idx, nex_idx, t_device, params, kspace=None):
         """Return labels and centers for readouts with already-flat index tensors."""
@@ -132,7 +177,9 @@ class MotionBinner:
             )
 
         binning_mode = str(params.motion_binning_mode).strip().lower()
-        if binning_mode == "kmeans":
+        if binning_mode == "uniform_time":
+            labels, centers = _uniform_time_binning(motion_features, Nbins)
+        elif binning_mode == "kmeans":
             labels, centers = _kmeans_torch(motion_features, Nbins)
         elif binning_mode == "kspace_energy":
             readout_energy = _readout_kspace_energy(kspace, ky_idx, kz_idx, nex_idx).to(device=t_device, dtype=motion_features.dtype)
@@ -141,7 +188,7 @@ class MotionBinner:
         else:
             raise ValueError(
                 f"Unsupported motion_binning_mode: {binning_mode!r}. "
-                "Supported modes are 'kmeans' and 'kspace_energy'."
+                "Supported modes are 'kmeans', 'kspace_energy' and 'uniform_time'."
             )
 
         return labels, centers

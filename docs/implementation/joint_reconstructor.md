@@ -90,6 +90,16 @@ Probe scaling therefore measures $(EC)^H(EC)$ against the identity, while voxel-
 
 `gn_early_stopping=true` enables Gauss–Newton early stopping by comparing $\|\delta k\|_2/(\|k\|_2+10^{-12})$ within a resolution level. This residual uses the updated image and motion from before that iteration's motion update. On an increase, the saved image/motion pair that produced the best accepted residual is restored. `update_motion_on_final_iteration=false` omits the final motion update so the output image matches its motion model. These checks are separate from [CG stopping](conjugate_gradient_solver.md#stopping-and-returned-solution). Restoring an accepted pair prevents a worsening iteration from becoming the level output.
 
+## Joint contrast reconstruction
+
+`MultiContrastJointReconstructor` alternates one image solve per contrast with one shared motion solve. Native images are stored with a leading contrast axis; acquisition sampling and residuals stay in per-contrast collections. All images use the same complex sensitivity maps and one acquisition intensity normalization divisor. Each image retains its own calibration prior.
+
+For contrast data residuals $r_c = y_c - E_c(\alpha)x_c$, motion Jacobians $J_c$, and configured positive weights $w_c$, the linearized data normal and RHS are $H = \sum_c w_c J_c^H J_c$ and $b = \sum_c w_c J_c^H r_c$. Real motion steps use their real parts. The existing rigid increment damping or non-rigid total-field regularization is added to this summed system once. Each image CG solve divides its image regularization weight by $w_c$, equivalent to weighting that contrast's data term. Effective regularization still follows the configured direct or voxel-aware scaling policy, evaluated once for the joint motion RHS.
+
+`DataPreparer.prepare_reconstructor_inputs(defer_motion_binning=True)` prepares contrast data without fitting an independent state partition and leaves the single-image reconstruction-ready flag false. `PreparedContrast.from_prepared_data` captures that data for joint reconstruction. `MotionBinner.assign_joint_states` then assigns all readouts together. Resolution preparation crops each acquisition separately, removes only states absent from every contrast, and performs any non-rigid state reduction on the pooled contrast data. A state can remain empty in one contrast. Rigid transforms use common state IDs; non-rigid spatial coefficients multiply the common state signal values derived from each contrast's synchronized readouts.
+
+`JointContrastJacobian` constructs one contrast Jacobian at a time and sums normal products and adjoint residuals. The non-rigid preconditioner sums weighted local normal blocks before adding the regularization stencil and factoring. Acquisition and residual banks reside on CPU while image/parameter arithmetic runs on the configured device. GN rollback restores both images and their common motion together when the combined weighted data residual increases. The single-image solver remains the path for MPRAGE and other existing workflows.
+
 ## References
 
 [1] Marquardt, D. W. (1963). An algorithm for least-squares estimation of nonlinear parameters. *Journal of the Society for Industrial and Applied Mathematics*, **11**(2), 431–441. [doi:10.1137/0111030](https://doi.org/10.1137/0111030).

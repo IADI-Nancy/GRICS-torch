@@ -2,6 +2,7 @@ import os
 import torch
 from src.utils.fftnc import fftnc, ifftnc
 from src.reconstruction.coil_batching import CoilBatchPlanner
+from src.reconstruction.EncodingOperator import EncodingOperator
 
 """
 Jacobian of the encoding operator with respect to motion model perturbation.
@@ -125,6 +126,11 @@ class MotionPerturbationSimulator:
             gz[:, :, 0] = gz[:, :, -1] = 0
         return gx, gy, gz
 
+    def build_preconditioner(self, *, lambda_scaled, voxel_spacing, image_scale):
+        from src.reconstruction.joint_reconstructor_utils.motion_preconditioners import PseudoGaussSeidelMotionPreconditioner
+
+        return PseudoGaussSeidelMotionPreconditioner.from_motion_simulator(self, lambda_scaled=lambda_scaled, voxel_spacing=voxel_spacing, image_scale=image_scale)
+
     def _warped_gradients(self, motion_state):
         """Warped image gradients of one state (image and motion are fixed for this object)."""
         cached = self._state_cache.get(motion_state)
@@ -233,6 +239,29 @@ class MotionPerturbationSimulator:
             )
         return motion_signal
 
+    def _perturbation_image(self, perturbation, motion_state):
+        """Map a motion increment to its scalar optical-flow image for one state."""
+        if self.motionOperator.motion_type == 'rigid':
+            displacement = self.motionOperator._apply_J(perturbation[:, motion_state], motion_state)
+        else:
+            signal = self._motion_signal(perturbation.dtype)[motion_state]
+            weights = signal.reshape(*([1] * len(self._shape)), -1)
+            displacement = [torch.sum(component * weights, dim=-1) for component in perturbation]
+        return sum(gradient * delta.to(self.compute_dtype) for gradient, delta in zip(self._warped_gradients(motion_state), displacement))
+
+    def _accumulate_motion_adjoint(self, output, image, motion_state):
+        """Accumulate one scalar image's gradient/geometric adjoint into parameters."""
+        displacement = [image * gradient.conj() for gradient in self._warped_gradients(motion_state)]
+        if self.motionOperator.motion_type == 'rigid':
+            if self._is_3d:
+                output[:, motion_state] += self.motionOperator._apply_JH(displacement[0], displacement[1], motion_state, du_z=displacement[2])
+            else:
+                output[:, motion_state] += self.motionOperator._apply_JH(displacement[0], displacement[1], motion_state)
+        else:
+            weights = self._motion_signal(output.dtype)[motion_state].conj().reshape(*([1] * len(self._shape)), -1)
+            for component, value in enumerate(displacement):
+                output[component] += value.unsqueeze(-1) * weights
+
     def forward(self, MotionModelPerturbation, *, output_device=None):
         output_device = self.device if output_device is None else torch.device(output_device)
         if self._batched:
@@ -248,7 +277,6 @@ class MotionPerturbationSimulator:
                 MotionModelPerturbation = MotionModelPerturbation.reshape(self.Nalpha, Nx, Ny, Nz, self.Nphysio)
             else:
                 MotionModelPerturbation = MotionModelPerturbation.reshape(self.Nalpha, Nx, Ny, self.Nphysio)
-            motion_signal = self._motion_signal(MotionModelPerturbation.dtype)
         # output k-space residual
         ResidualKspace = torch.zeros((Ncoils, self.Nex, self.Nsamples),
                                      dtype=torch.complex128,
@@ -258,34 +286,7 @@ class MotionPerturbationSimulator:
         for motion_state in range(N_motion_states):
             if all(self.SamplingIndices[nex][motion_state].numel() == 0 for nex in range(self.Nex)):
                 continue
-            # 1-2) Warped image and its spatial gradients (cached)
-            grads = self._warped_gradients(motion_state)
-
-            # 3) motion model and displacement field perturbations
-            if self.motionOperator.motion_type == "rigid":
-                if is_3d:
-                    dux, duy, duz = self.motionOperator._apply_J(MotionModelPerturbation[:, motion_state], motion_state)
-                else:
-                    dux, duy = self.motionOperator._apply_J(MotionModelPerturbation[:, motion_state], motion_state)
-            else:
-                # Non-rigid model is modulated by the state-dependent motion signal.
-                if is_3d:
-                    weights = motion_signal[motion_state].reshape(1, 1, 1, -1)
-                    dux = torch.sum(MotionModelPerturbation[0] * weights, dim=-1)
-                    duy = torch.sum(MotionModelPerturbation[1] * weights, dim=-1)
-                    duz = torch.sum(MotionModelPerturbation[2] * weights, dim=-1)
-                else:
-                    weights = motion_signal[motion_state].reshape(1, 1, -1)
-                    dux = torch.sum(MotionModelPerturbation[0] * weights, dim=-1)
-                    duy = torch.sum(MotionModelPerturbation[1] * weights, dim=-1)
-
-            # 4) optical-flow first-order perturbation (displacement perturbations cast to the operator precision)
-            if is_3d:
-                Gx, Gy, Gz = grads
-                WarpedImageError = Gx * dux.to(self.compute_dtype) + Gy * duy.to(self.compute_dtype) + Gz * duz.to(self.compute_dtype)
-            else:
-                Gx, Gy = grads
-                WarpedImageError = Gx * dux.to(self.compute_dtype) + Gy * duy.to(self.compute_dtype)
+            WarpedImageError = self._perturbation_image(MotionModelPerturbation, motion_state)
 
             # 5) Coil sensitivities and FFT, with the same grouping as encoding.
             for c0, c1 in self._coil_batches.batches():
@@ -324,7 +325,6 @@ class MotionPerturbationSimulator:
                 MotionModelPerturbation = torch.zeros((self.Nalpha, Nx, Ny, Nz, self.Nphysio), dtype=torch.complex128, device=self.device)
             else:
                 MotionModelPerturbation = torch.zeros((self.Nalpha, Nx, Ny, self.Nphysio), dtype=torch.complex128, device=self.device)
-            motion_signal = self._motion_signal(MotionModelPerturbation.dtype)
 
         for motion_state in range(N_motion_states):
             # 3-6) Back-project the residual of every repetition into the image domain,
@@ -340,38 +340,42 @@ class MotionPerturbationSimulator:
                     ImageSeenByCoils = ifftnc(KspaceDataNex.reshape(c1 - c0, *self._shape), dims=self._fft_dims)
                     ResidualImage += (ImageSeenByCoils * self._coil_batches.coil_maps(c0, c1, conjugate=True)).sum(dim=0)
                     del KspaceDataNex, ImageSeenByCoils
-            # 1-2) Warped image gradients (cached)
-            grads = self._warped_gradients(motion_state)
-
-            # 7) Inner products with gradients -> scalar/field displacement contributions
-            if is_3d:
-                Gx, Gy, Gz = grads
-                du_z = (ResidualImage * Gz.conj())
-            else:
-                Gx, Gy = grads
-            du_x = (ResidualImage * Gx.conj())
-            du_y = (ResidualImage * Gy.conj())
-
-            # Apply the adjoint Jacobian
-            if self.motionOperator.motion_type == "rigid":
-                if is_3d:
-                    MotionModelPerturbation[:, motion_state] += self.motionOperator._apply_JH(du_x, du_y, motion_state, du_z=du_z)
-                else:
-                    MotionModelPerturbation[:, motion_state] += self.motionOperator._apply_JH(du_x, du_y, motion_state)
-            else:
-                # Adjoint of multiplication by motion_signal is multiplication by its complex conjugate.
-                if is_3d:
-                    weights = motion_signal[motion_state].conj().reshape(1, 1, 1, -1)
-                    MotionModelPerturbation[0] += du_x.unsqueeze(-1) * weights
-                    MotionModelPerturbation[1] += du_y.unsqueeze(-1) * weights
-                    MotionModelPerturbation[2] += du_z.unsqueeze(-1) * weights
-                else:
-                    weights = motion_signal[motion_state].conj().reshape(1, 1, -1)
-                    MotionModelPerturbation[0] += du_x.unsqueeze(-1) * weights
-                    MotionModelPerturbation[1] += du_y.unsqueeze(-1) * weights
+            self._accumulate_motion_adjoint(MotionModelPerturbation, ResidualImage, motion_state)
 
         return MotionModelPerturbation.flatten()
 
     def normal(self, image):
-        device = self._coil_batches.kspace_output_device(self.Nex, self.Nsamples)
-        return self.adjoint(self.forward(image, output_device=device))
+        """Apply J^H J without a full k-space intermediate for complete disjoint lines."""
+        if self._batched:
+            device = self._coil_batches.kspace_output_device(self.Nex, self.Nsamples)
+            return self.adjoint(self.forward(image, output_device=device))
+        encoding = self.__dict__.get('_normal_encoding')
+        if encoding is None:
+            encoding = EncodingOperator(self.SensitivityMaps, self.Nsamples, self.SamplingIndices, self.Nex, self.motionOperator)
+            encoding._coil_batches = self._coil_batches
+            self._normal_encoding = encoding
+            disjoint = encoding._complete_lines
+            for masks in encoding._phase_encoding_masks:
+                seen = torch.zeros_like(next((mask for mask in masks if mask is not None), torch.zeros((), dtype=torch.bool, device=self.device)))
+                for mask in masks:
+                    if mask is not None:
+                        if bool(torch.any(seen & mask)):
+                            disjoint = False
+                        seen |= mask
+            self._phase_normal = disjoint
+            if disjoint:
+                print('[motion Jacobian] Normal products use phase-only FFTs with streamed coils; no full k-space intermediate.', flush=True)
+            else:
+                print('[motion Jacobian] Incomplete or overlapping state readouts: using adjoint(forward) for normal products.', flush=True)
+        if not self._phase_normal:
+            device = self._coil_batches.kspace_output_device(self.Nex, self.Nsamples)
+            return self.adjoint(self.forward(image, output_device=device))
+        perturbation = image.reshape_as(self.motionOperator.alpha)
+        output = torch.zeros_like(self.motionOperator.alpha, dtype=torch.complex128, device=self.device)
+        for motion_state in range(len(self.SamplingIndices[0])):
+            if all(self.SamplingIndices[nex][motion_state].numel() == 0 for nex in range(self.Nex)):
+                continue
+            scalar_image = self._perturbation_image(perturbation, motion_state)
+            filtered = encoding.normal_state(scalar_image, motion_state)
+            self._accumulate_motion_adjoint(output, filtered, motion_state)
+        return output.flatten()

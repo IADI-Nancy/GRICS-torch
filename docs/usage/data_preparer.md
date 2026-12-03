@@ -36,3 +36,5 @@ for slice_idx in selected_slice_indices:
 Set `_output_unit_count` before copying the parameters so preparation gives each slice its own output folder when reconstructing more than one slice. This prevents later slices from overwriting earlier results.
 
 Use a different `DataPreparer` copy for each slice. Do not call `prepare_reconstructor_inputs(...)` more than once on the same copy. The [2D T2 pipeline](../architecture/pipelines.md#2d-t2-pipeline) provides a complete multi-slice implementation with CPU parallelization.
+
+For joint contrast reconstruction, call `prepare_reconstructor_inputs(defer_motion_binning=True)` once per contrast, then capture it with `PreparedContrast.from_prepared_data(...)`. This computes coil maps, calibration, normalization, and per-readout motion without fitting independent bins. The single-image reconstruction-ready flag remains false; `MultiContrastJointReconstructor` owns the shared binning and image/motion solves. See [joint contrast reconstruction](../implementation/joint_reconstructor.md#joint-contrast-reconstruction).

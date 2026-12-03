@@ -12,15 +12,16 @@ class CalibrationImageCalculator:
     Smoothing acts within each x/y plane, including for 3D volumes.
     """
 
-    def __init__(self, params):
+    def __init__(self, params, *, device=None):
         self.params = params
+        self.device = device
 
     def calculate(self, kspace):
         """Convert [coil, repetition, x, y, z] k-space to a real [x, y, z] image."""
-        reference_abs = torch.zeros_like(kspace[0, 0].real, dtype=torch.float32)
-        planner = CoilBatchPlanner(kspace[:, 0], torch.complex64, 'calibration image')
+        reference_abs = torch.zeros_like(kspace[0, 0].real, dtype=torch.float32, device=self.device or kspace.device)
+        planner = CoilBatchPlanner(reference_abs.unsqueeze(0).expand(kspace.shape[0], *reference_abs.shape), torch.complex128, 'calibration image')
         for start, end in planner.batches():
-            kspace_calib = torch.mean(kspace[start:end], dim=1).to(torch.complex64)
+            kspace_calib = torch.mean(kspace[start:end].to(reference_abs.device), dim=1).to(torch.complex64)
             coil_images = ifftnc(kspace_calib, dims=(-3, -2, -1))
             reference_abs.add_(torch.sum(torch.abs(coil_images) ** 2, dim=0))
             del kspace_calib, coil_images

@@ -8,10 +8,10 @@ Source: [CoilSensitivityCalculator](../../src/preprocessing/CoilSensitivityCalcu
 
 | Method | Implementation and benefit |
 | --- | --- |
-| `espirit` | SigPy ESPIRiT uses repetition-averaged reference k-space when supplied, otherwise imaging k-space. A separate reference permits calibration independent of imaging sampling. Calibration is volumetric for 3D and two-dimensional for singleton-z inputs. |
+| `espirit` | PyTorch ESPIRiT uses repetition-averaged reference k-space when supplied, otherwise imaging k-space. A separate reference permits calibration independent of imaging sampling. Calibration is volumetric for 3D and two-dimensional for singleton-z inputs. |
 | `odille-spline` | Uses repetition-averaged imaging k-space, even when a separate reference is supplied. Coil magnitudes and phases are smoothed separately, allowing independent control of amplitude and phase variation. |
 
-`espirit_calibration_width` sets the calibration region, `espirit_kernel_width` the kernel size, and `espirit_max_iter` the power-method iteration budget.
+`espirit_calibration_width` sets the central fully sampled calibration region (default 24), `espirit_kernel_width` the patch width (default 6), and `espirit_max_iter` the power-method iteration budget. `espirit_svd_threshold` selects calibration singular vectors relative to the largest singular value; `espirit_eigenvalue_crop` masks map voxels by eigenvalue. Calibration is cropped on the host before averaging and transfer. Empty all-coil calibration samples raise an error instead of treating missing samples as measurements.
 
 ## Odille-spline method
 
@@ -57,7 +57,7 @@ A non-positive map maximum raises an error. This convention fixes global scale; 
 
 ## Device and precision choices
 
-ESPIRiT calibrates in complex64 and returns complex128 maps. The CUDA path uses CuPy and DLPack to avoid a host copy. `runtime_device` selects the preferred runtime device; an explicit `sp_device` argument selects the SigPy device. Runtime setup selects the CUDA path only when CuPy sees a device and can load cuSOLVER (`src/runtime/sigpy_backend.py`); otherwise it prints the reason and keeps SigPy on the CPU. On the CUDA path, CUDA memory exhaustion prints a message and retries calibration on CPU. Other exceptions propagate. Spline filtering uses mixed precision internally and also returns complex128 maps.
+ESPIRiT uses PyTorch on the runtime device for the calibration SVD and spatial map evaluation; no CuPy backend is required. Calculations use complex64 and return complex128 maps. The covariance of kernels of width $k$ has Fourier bandwidth at most $2k-1$ per spatial axis. The implementation builds these compact covariance coefficients, evaluates the same Fourier polynomial at full-resolution grid points in spatial batches, and applies the configured power iterations and first-coil phase convention. It does not interpolate sensitivity maps or allocate a full-volume coil-by-coil covariance bank. `espirit_workspace_mb` controls spatial evaluation workspace; calibration SVD, compact coefficients and full output maps require additional storage. CUDA failures propagate to the caller; the folder runner logs and performs its explicit CPU retry policy. Spline filtering uses mixed precision internally and returns complex128 maps.
 
 ## Coil workspace
 

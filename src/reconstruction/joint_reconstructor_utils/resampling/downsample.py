@@ -104,7 +104,7 @@ def reduce_motion_states(sampling_indices, target_states, motion_signal, params,
             for state in range(full_states):
                 indices = sampling_indices[nex][state].long()
                 if indices.numel() > 0:
-                    weights[state] += kspace[:, nex, indices].abs().square().sum()
+                    weights[state] += kspace[:, nex, indices.to(kspace.device)].abs().square().sum().to(weights.device)
         # Keep the highest-energy states at this resolution and attach every
         # remaining state to its nearest retained state in motion-signal space.
         selected = torch.argsort(weights, descending=True, stable=True)[:target_states]

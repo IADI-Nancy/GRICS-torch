@@ -35,6 +35,9 @@ dependencies = [
 # Optional CUDA 12.x CuPy for GPU ESPIRiT; requires compatible NVIDIA drivers and CUDA libraries.
 gpu = ["cupy-cuda12x==13.6.0"]
 
+# Excel progress workbooks for the standalone MOSAR batch script.
+batch = ["openpyxl==3.1.5"]
+
 # --- Package discovery ---
 [tool.setuptools.packages.find]
 # Search from the repository root so src remains part of import paths.

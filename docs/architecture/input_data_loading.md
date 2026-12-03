@@ -41,6 +41,8 @@ Synchronization precedes slice selection. `RawDataPreparer` always returns the c
 
 `InputDataLoader._input_*` retains the complete acquisition. Its public attributes (`kspace`, `motion_data`, `ky_idx`, `kz_idx`, and `nex_idx`) describe the active slice or volume. Selecting a 2D slice retains a singleton spatial `z` axis and flattens motion and indices into chronological readouts; 3D keeps the full volume.
 
+Recorded imaging and calibration k-space remain on CPU, while sampling and physiological metadata use the runtime device. `DataPreparer` owns normalized working copies without modifying the loader source; coil batches transfer to the runtime device for Odille map estimation, calibration images, and initial coil combination. Sensitivity maps and solver images remain on the runtime device; reconstruction operators consume host k-space through coil batches.
+
 Constructors configure the input source without selecting a slice. `DataPreparer.load_input_data()` loads the complete acquisition once, and `prepare_reconstructor_inputs(slice_idx=...)` requests 2D slice selection before [reconstruction preparation](data_preparation.md). This separation lets multi-slice pipelines reuse the acquisition without reading source files again.
 
 Input formats and stored array shapes are in the [input data guide](../usage/configuration/input_formats.md).

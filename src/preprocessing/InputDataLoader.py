@@ -205,11 +205,15 @@ class InputDataLoader:
     def _initialize_realworld_data(self, data):
         is_3d = self.params.data_dimension == "3D"
 
-        self._input_kspace = torch.from_numpy(data['kspace']).to(self.t_device, dtype=torch.cdouble)
+        # Source banks remain on the host; preprocessing transfers only active coils.
+        self._input_kspace = torch.from_numpy(data['kspace']).to(dtype=torch.cdouble)
         reference_np = data.get('reference_kspace')
         self._input_reference_kspace = (
-            None if reference_np is None else torch.from_numpy(reference_np).to(self.t_device, dtype=torch.cdouble)
+            None if reference_np is None else torch.from_numpy(reference_np).to(dtype=torch.cdouble)
         )
+
+        if torch.device(self.t_device or 'cpu').type == 'cuda':
+            print('[InputDataLoader] Imaging and calibration k-space stay on CPU; preprocessing and reconstruction transfer coil batches to GPU.', flush=True)
 
         if self.params.kspace_sampling_type == "from-data":
             self._input_motion_data = torch.from_numpy(data['motion_data']).to(self.t_device)
@@ -357,6 +361,10 @@ class InputDataLoader:
         """Construct the physiological reader selected by the runtime configuration."""
         physiological_format = self.params.data_type.split("-", 1)[1]
         if physiological_format == 'navigators':
+            if self.params.navigator_signal_source == 'linear_time':
+                from src.preprocessing.real_data.physiological_data.LinearTimeSignalReader import LinearTimeSignalReader
+
+                return LinearTimeSignalReader(navigator_type=self.params.navigator_type, navigator_set=self.params.navigator_set, imaging_set=self.params.navigator_imaging_set)
             from src.preprocessing.real_data.physiological_data.NavigatorEigenmodeCalculator import NavigatorEigenmodeCalculator
 
             return NavigatorEigenmodeCalculator(

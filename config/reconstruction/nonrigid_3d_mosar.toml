@@ -29,9 +29,9 @@ warp_backend = "gather"
 # --- Motion-state binning ---
 # XML MotionStatesClustering Nclusters="12"; positive integer, retained unchanged rather than reduced for GPU memory.
 N_motion_states = 12
-# XML ClusteringMode="kspace_energy"; alternatives are "kspace_energy" or "kmeans".
+# Motion-state grouping: "kspace_energy" weights navigator clusters by signal energy, "kmeans" clusters navigator values, "uniform_time" splits a linear-time surrogate into equal-count chronological groups (--without-navigators).
 motion_binning_mode = "kspace_energy"
-# XML SensorBins="32 32 32 32"; common quantization count per selected channel, integer >= 2.
+# Quantization count per selected channel for kspace_energy, integer >= 2; ignored by uniform_time (--without-navigators).
 motion_quantization_bins = 32
 
 # --- Multi-resolution reconstruction ---
@@ -65,7 +65,7 @@ use_calibration_weighted_image = true
 
 # --- Image update ---
 # XML ReconstructorSolver lambda="5.e-1"; finite number >= 0, with effective scaling controlled above.
-lambda_r = 1 #0.5
+lambda_r = 0.5
 # XML ReconstructorSolver maxit="64"; positive integer CG iteration limit.
 max_iter_recon = 64
 # XML ReconstructorSolver tol="1.e-3"; positive finite convergence tolerance.

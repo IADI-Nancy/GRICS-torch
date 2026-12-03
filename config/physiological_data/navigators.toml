@@ -1,5 +1,7 @@
 [navigators]
-# Navigator extraction strategy: "mosar" for MP2RAGE block-start triplets; "mosar-mprage" for single-set MPRAGE with validated periodic single navigators. Other types require a reader implementation.
+# Motion surrogate: "navigator" calculates registered navigator eigenmodes; "linear_time" uses one growing scanner-time ramp without registration/SVD and requires uniform_time binning.
+navigator_signal_source = "navigator"
+# Navigator extraction strategy: "mosar" for MP2RAGE block-start single navigators or triplets; "mosar-mprage" for single-set MPRAGE with validated periodic single navigators or triplets. Other types require a reader implementation.
 navigator_type = "mosar"
 # Navigator source set counter: 0 for first-set MPRAGE or 1 for second-set MP2RAGE navigators. Pipelines select the required source explicitly.
 navigator_set = 1
@@ -7,7 +9,7 @@ navigator_set = 1
 navigator_imaging_set = 1
 # Number of temporal SVD modes retained as physiological channels; integer >= 1, no greater than the measured displacement matrix's numerical rank.
 navigator_eigenmodes = 2
-# Navigator readout ordinals included in the combined SVD; distinct integers from 0, 1, 2 for triplets, or [0] for single-navigator MPRAGE. These are not verified physical x/y/z directions.
+# Navigator readout ordinals included in the combined SVD; distinct integers from 0, 1, 2 for triplets, or [0] for single-navigator MPRAGE; MPRAGE pipelines default to [0] even for triplets. These are not verified physical x/y/z directions.
 navigator_directions = [0, 1, 2]
 # Initial profiles replaced by the next profile to suppress startup effects; integer >= 0 and smaller than the number of navigator groups.
 navigator_startup_profiles = 4

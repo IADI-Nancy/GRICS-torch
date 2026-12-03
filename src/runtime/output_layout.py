@@ -14,6 +14,7 @@ import uuid
 
 _ACTIVE_RUNS = ContextVar('grics_runs', default=None)
 _EXECUTION_CLEANUPS = ContextVar('grics_execution_cleanups', default=None)
+_RUN_DIRECTORY_NAME = ContextVar('grics_run_directory_name', default=None)
 
 
 def write_json(path, value):
@@ -45,13 +46,25 @@ def register_execution_cleanup(cleanup):
         cleanups.append(cleanup)
 
 
+@contextmanager
+def fixed_run_directory(name):
+    """Select a fixed run-directory name within this scope; callers clear prior outputs."""
+    if not name or Path(name).name != name or name in {'.', '..'}:
+        raise ValueError('Run directory name must be a single directory name.')
+    token = _RUN_DIRECTORY_NAME.set(name)
+    try:
+        yield
+    finally:
+        _RUN_DIRECTORY_NAME.reset(token)
+
+
 class RunOutputs:
     def __init__(self, params):
         workflow_label = params.workflow_label
         if not workflow_label or Path(workflow_label).name != workflow_label or workflow_label in {'.', '..'}:
             raise ValueError('workflow_label must be a single directory name.')
-        # Name the run directory with the local date and time to the second.
-        run_id = datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+        # Folder reconstruction can explicitly opt into a fixed output directory.
+        run_id = _RUN_DIRECTORY_NAME.get() or datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
         self.root = Path(params.output_root).expanduser().resolve() / workflow_label / run_id
         self.root.mkdir(parents=True, exist_ok=False)
         self._lock = (self.root / ".run.lock").open("a+b")

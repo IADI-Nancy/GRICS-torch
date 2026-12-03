@@ -3,6 +3,7 @@
 Run from the repository root: python validation_studies/navigator_motion_draft/validate_mosar_pipeline.py
 """
 import sys
+import json
 import shutil
 import struct
 import subprocess
@@ -70,7 +71,7 @@ def write_fixture(path):
     dataset.close()
 
 
-def run_validation(*, no_motion_correction=False):
+def run_validation(*, no_motion_correction=False, without_navigators=False, reconstruction_config=None, reconstruction_overrides=None):
     torch.set_num_threads(2)
     reference = torch.randn(16, 8, 4, dtype=torch.complex128)
     expanded = zero_fill_loaded_reconstruction(reference, (16, 10, 6), (16, 10, 6))
@@ -80,7 +81,7 @@ def run_validation(*, no_motion_correction=False):
     torch.testing.assert_close(restored, reference, atol=1e-12, rtol=1e-12)
     first = torch.tensor([[[1 + 0j, -1 + 0j, 0j, 1j]]])
     second = torch.tensor([[[1 + 0j, 1 + 0j, 0j, 1 + 0j]]])
-    torch.testing.assert_close(combine_mp2rage(first, second), torch.tensor([[[.5, -.5, 0., 0.]]]))
+    torch.testing.assert_close(combine_mp2rage(first, second), torch.tensor([[[.5 + 0j, -.5 + 0j, 0j, -.5j]]]))
     with TemporaryDirectory(prefix='grics-mosar-pipeline-') as directory:
         folder = Path(directory)
         raw_file = folder / 'two_contrasts.mrd'
@@ -119,26 +120,50 @@ def run_validation(*, no_motion_correction=False):
             'max_iter_recon': 3, 'max_iter_motion': 1, 'cg_reg_scale_num_probes': 1,
             'espirit_calibration_width': 4, 'espirit_kernel_width': 2, 'espirit_max_iter': 5,
             'save_reconstruction_tensors': True}
-        with patch('src.preprocessing.real_data.real_data_io.subprocess.run', side_effect=convert):
+        overrides.update(reconstruction_overrides or {})
+        with patch('src.preprocessing.real_data.real_data_io.subprocess.run', side_effect=convert), patch('src.preprocessing.MotionBinner.MotionBinner.assign_states', side_effect=AssertionError('MP2RAGE must bin both contrasts together')):
             result = run_pipeline(fake_raw, output_root=folder / 'runs/mosar', device='cpu',
-                                  reconstruction_config=ROOT / 'config/reconstruction/nonrigid_3d.toml', overrides=overrides, no_motion_correction=no_motion_correction)
+                                  reconstruction_config=reconstruction_config or ROOT / 'config/reconstruction/nonrigid_3d.toml', overrides=overrides, no_motion_correction=no_motion_correction, without_navigators=without_navigators)
         if no_motion_correction:
             for contrast in result['contrasts'].values():
                 assert torch.count_nonzero(torch.load(contrast['motion_file'], weights_only=True)).item() == 0
                 log = Path(contrast['params'].logs_folder, 'reconstruction.log').read_text()
                 assert 'Motion correction disabled' in log and 'Model optimization step:' not in log
-            assert 'NO_MOCO' in pydicom.dcmread(result['dicom_series']['inv2']['files'][0]).SeriesDescription
+            assert 'NO MOCO' in pydicom.dcmread(result['dicom_series']['inv2']['files'][0]).SeriesDescription
+        joint = json.loads(result['manifest_file'].read_text())
+        assert joint['joint_contrast_reconstruction'] and joint['contrast_order'] == ['inv2', 'inv1']
+        states = torch.load(joint['shared_states_tensor'], weights_only=True)
+        assert states['centers'].shape == (2, 1 if without_navigators else 2)
+        if without_navigators:
+            assert joint['motion_signal_source'] == 'linear_time' and joint['motion_binning_mode'] == 'uniform_time'
+            labels = torch.cat(list(states['readout_labels'].values()))
+            assert torch.bincount(labels).tolist() == [384, 384]
+            assert torch.all(torch.diff(states['centers'][:, 0]) > 0)
+        assert all(labels.shape == (384,) for labels in states['readout_labels'].values())
+        assert result['contrasts']['inv2']['motion'] is result['contrasts']['inv1']['motion']
+        shared = torch.load(joint['shared_motion_tensor'], weights_only=True)
+        bank = torch.load(joint['joint_native_tensor'], weights_only=True)
+        assert bank.shape == (2, 16, 10, 6)
+        for index, name in enumerate(joint['contrast_order']):
+            torch.testing.assert_close(shared, result['contrasts'][name]['motion'], rtol=0, atol=0)
+            torch.testing.assert_close(bank[index], torch.load(result['contrasts'][name]['native_image_file'], weights_only=True), rtol=0, atol=0)
         assert len(converted_files) == 1 and not converted_files[0].exists()
         assert not list((folder / 'cache/converted').glob('*.mrd'))
-        assert set(result['dicom_series']) == {'inv1', 'inv2', 'combined'}
+        assert set(result['dicom_series']) == {'inv1', 'inv2', 'combined', 'inv1_phase', 'inv2_phase'}
         datasets = {name: [pydicom.dcmread(file) for file in series['files']] for name, series in result['dicom_series'].items()}
         assert all(len(items) == 4 for items in datasets.values())
-        assert len({str(items[0].SeriesInstanceUID) for items in datasets.values()}) == 3
-        assert {int(items[0].SeriesNumber) for items in datasets.values()} == {1001, 1002, 1003}
+        assert len({str(items[0].SeriesInstanceUID) for items in datasets.values()}) == 5
+        assert {int(items[0].SeriesNumber) for items in datasets.values()} == {1001, 1101, 1201, 1111, 1211}
+        assert all(str(item.PatientName) == fake_raw.parent.name and str(item.PatientID) == fake_raw.parent.name for items in datasets.values() for item in items)
         assert len({str(item.StudyInstanceUID) for items in datasets.values() for item in items}) == 1
         assert len({str(item.FrameOfReferenceUID) for items in datasets.values() for item in items}) == 1
         for name, items in datasets.items():
-            image = result['combined_image'] if name == 'combined' else result['contrasts'][name]['image'].abs()
+            if name.endswith('_phase'):
+                image = result['contrasts'][name.removesuffix('_phase')]['image'].angle()
+                assert items[0].ImageType[2] == 'P'
+                assert items[0].RescaleType == 'RAD'
+            else:
+                image = result['combined_image'].real if name == 'combined' else result['contrasts'][name]['image'].abs()
             assert torch.isfinite(image).all()
             for z, item in enumerate(items):
                 decoded = item.pixel_array * float(item.RescaleSlope) + float(item.RescaleIntercept)
@@ -152,13 +177,13 @@ def run_validation(*, no_motion_correction=False):
         assert float(datasets['combined'][0].RescaleIntercept) == -.5
         assert datasets['combined'][0].VOILUTFunction == 'LINEAR_EXACT'
         assert datasets['combined'][0].ImageType[2] == 'R'
-        assert float(result['combined_image'][8, 4, 2]) < -.3
+        assert float(result['combined_image'][8, 4, 2].real) < -.3
         assert float(datasets['inv1'][0].InversionTime) == 700.
         assert float(datasets['inv2'][0].InversionTime) == 2500.
         assert 'InversionTime' not in datasets['combined'][0]
         assert result['manifest_file'].is_file()
         assert (result['contrasts']['inv2']['output_dir'] / 'image_mp2rage_combined.pt').is_file()
-    print('PASS: two actual 3D reconstructions, second-set navigators for both contrasts, shared maps/motion reference, MP2RAGE, and three correctly scaled DICOM series')
+    print('PASS: two actual 3D reconstructions, second-set navigators for both contrasts, shared maps/motion reference, MP2RAGE, and five correctly scaled magnitude/phase/combined DICOM series')
 
 
 if __name__ == '__main__':

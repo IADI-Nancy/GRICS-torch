@@ -1,0 +1,9 @@
+[joint_reconstruction]
+# Data-fidelity weights in contrast-axis order [INV2, INV1]; two finite positive numbers. Equal weights use the same acquisition intensity/noise units, without independently rescaling either contrast to unit signal strength.
+contrast_weights = [1.0, 1.0]
+
+[combination]
+# Floor the combination denominator at this fraction of its reference percentile; finite number in (0, 1]. Larger values suppress more low-signal background and can attenuate low-signal anatomy.
+denominator_floor_fraction = 0.01
+# Percentile of combined contrast energy over all volume voxels, including background; finite number in (0, 100]. 100 uses the maximum.
+denominator_reference_percentile = 99.0

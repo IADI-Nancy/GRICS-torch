@@ -24,8 +24,6 @@ def print_simulation_device(run_number, requested_device, runtime, console):
     if requested_device == "gpu" and runtime.t_device.type != "cuda":
         reason = "installed PyTorch has no CUDA support" if torch.version.cuda is None else "PyTorch CUDA is unavailable"
         print(f"{prefix}: GPU requested but {reason}; using CPU. CPU processing, especially 3D ESPIRiT, can be slow.", file=console, flush=True)
-    elif requested_device == "gpu" and runtime.sp_device is not None and runtime.sp_device.id < 0:
-        print(f"{prefix}: GPU requested but the CuPy/SigPy GPU backend is unavailable; ESPIRiT will use CPU and may be slow.", file=console, flush=True)
     print(f"{prefix}: preparing input data on {runtime.t_device} ...", file=console, flush=True)
 
 

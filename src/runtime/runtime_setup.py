@@ -96,10 +96,6 @@ def initialize_runtime(params, print_gpu_info=False):
     use_gpu = runtime_device == "gpu"
     _GPU_RUNTIME_ACTIVE = _GPU_RUNTIME_ACTIVE or use_gpu
     sp_device = None
-    if params.coil_sensitivity_method == "espirit":
-        from src.runtime.sigpy_backend import resolve_espirit_device
-
-        sp_device = resolve_espirit_device(use_gpu)
 
     t_device = torch.device("cuda:0" if use_gpu else "cpu")
     params.runtime_device = runtime_device
